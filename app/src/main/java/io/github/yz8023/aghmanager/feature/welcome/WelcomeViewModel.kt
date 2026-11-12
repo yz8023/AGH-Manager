@@ -27,10 +27,13 @@ import kotlinx.coroutines.withContext
 enum class CheckStatus { Idle, Checking, Success, Failed }
 
 /** Rows of the setup status page. */
+// 只有 root 是硬门槛：没有 root 什么都做不了。
+// 模块 / 端口 / 接口都设为非必需 —— AGH 临时没起来时不该把人堵在引导页外面，
+// 先进应用再从「设置」里重启 AGH 才是能自救的路径。
 enum class SetupItemId(@StringRes val labelRes: Int, val required: Boolean) {
     Root(R.string.welcome_item_root, required = true),
-    Module(R.string.welcome_item_module, required = true),
-    Port(R.string.welcome_item_port, required = true),
+    Module(R.string.welcome_item_module, required = false),
+    Port(R.string.welcome_item_port, required = false),
     Api(R.string.welcome_item_api, required = false),
 }
 

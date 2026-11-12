@@ -157,6 +157,41 @@ apksigner verify aligned.apk
 > 注意：不能用 JDK 21 默认生成的 **PKCS12** 密钥库，`apksigner` 读不了
 > （报 `Mac.getInstance` 的错）。用 `-storetype JKS`。
 
+## 一个容易踩的坑：明文 HTTP
+
+AGH 的管理接口是 `http://127.0.0.1:<端口>/control/*`，**明文**。
+
+从 Android 9（API 28）开始，`targetSdk >= 28` 的应用**默认禁止明文 HTTP**。
+本项目 `targetSdk = 37`，所以 `AndroidManifest.xml` 里必须有这一行：
+
+```xml
+<application
+    ...
+    android:usesCleartextTraffic="true">
+```
+
+少了它，`/control/*` 的每一个请求都会被系统在框架层拦掉，
+App 的表现就是「连接不到 / 读不到状态」，而 root、模块、端口探测全都正常 ——
+很容易误判成 AGH 没起来。
+
+v2.2.0 把 app 模块整个换成 ZeroUI 的时候，这份清单是 ZeroUI 的，
+没有这个属性，于是所有请求都失败。v2.2.1 修回来了。
+
+更严格的做法是加一个只对 localhost 放行的网络安全配置：
+
+```xml
+<!-- res/xml/network_security_config.xml -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>
+```
+
+配 `android:networkSecurityConfig="@xml/network_security_config"` 即可，
+App 只跟本机通信，这样更干净。
+
 ## 重启 AGH 为什么会断网（已修）
 
 v2.0 里点「重启 AGH」会把手机搞到只能重启，根因有两个，都在 `Shell.kt`：
@@ -181,6 +216,7 @@ v2.0 里点「重启 AGH」会把手机搞到只能重启，根因有两个，�
 
 | 现象 | 原因 / 解决办法 |
 |------|----------------|
+| 连不上，但 root / 模块 / 端口探测都正常 | 八成是 `AndroidManifest.xml` 少了 `android:usesCleartextTraffic="true"`，系统把明文 HTTP 拦了 |
 | 打开显示「没有 root」 | 首次启动的 root 授权弹窗被拒了；到 Magisk/KSU 里给这个 App 放权 |
 | 显示「没装模块」 | `/data/adb/modules/AdGuardHome` 不存在；先刷 `modules/` 下的模块 |
 | 显示「AGH 没在跑」 | 读不到 yaml 里的 `http.address`；点「尝试启动 AGH」，不行就去看日志 |
