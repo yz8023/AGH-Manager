@@ -157,6 +157,40 @@ apksigner verify aligned.apk
 > 注意：不能用 JDK 21 默认生成的 **PKCS12** 密钥库，`apksigner` 读不了
 > （报 `Mac.getInstance` 的错）。用 `-storetype JKS`。
 
+## 一个容易踩的坑：shell 命令里的反斜杠
+
+`Shell.kt` 里那些解析命令，是在 **Kotlin 字符串 → `su -c` → sh → sed** 这条链路上跑的，
+每过一层就少一层转义。照抄模块 `action.sh` 的表达式时很容易多写一层。
+
+实测（GNU sed，Android 上是 toybox sed 但结论一样）：
+
+| 实际发给 sed 的写法 | 结果 |
+|---|---|
+| `s/...address: 127\\.0\\.0\\.1:\\([0-9]*\\).*/\\1/p` | **匹配不到**，端口恒为 0 |
+| `s/...address: 127\.0\.0\.1:\([0-9]*\).*/\1/p` | 正常匹配 |
+
+`\\.` 在 sed 里是「转义后的反斜杠 + 任意字符」，而 yaml 里是 `127.0.0.1`，
+没有反斜杠，所以永远匹配不上。这就是 v2.2.1 及之前「找不到端口」的根因 ——
+而且从 v2.0 起就一直存在。
+
+**现在的做法是让 shell 命令里一个反斜杠都不出现**，改用
+「先定位到段，再取最后一个冒号后面的数字，最后用 `sed 's/[^0-9]//g'` 清掉非数字」：
+
+```sh
+# 网页端口
+sed -n '/^http:/,/^[^[:space:]]/p' $YAML | grep -m1 'address:' | sed 's/.*://' | sed 's/[^0-9]//g'
+# DNS 端口
+sed -n '/^dns:/,/^[^[:space:]]/p'  $YAML | grep -m1 -E '^[[:space:]]*port:' | sed 's/.*:[[:space:]]*//' | sed 's/[^0-9]//g'
+```
+
+这样既不依赖 sed 对 BRE 分组的实现差异（Android 是 toybox sed），也不用数反斜杠。
+
+同样的坑还有 `aghRunning()`：之前写成 `"$p/cmdline"` 多带一层转义，
+实际发出去的是**字面引号**，文件名变成 `"$p/cmdline"`，必然打不开，
+于是这个函数恒为 false —— 界面上永远显示「AGH 没在跑」。
+
+改之前可以先在评论区/沙箱里把命令原样跑一遍验证，别只看代码觉得对。
+
 ## 一个容易踩的坑：明文 HTTP
 
 AGH 的管理接口是 `http://127.0.0.1:<端口>/control/*`，**明文**。
@@ -216,6 +250,7 @@ v2.0 里点「重启 AGH」会把手机搞到只能重启，根因有两个，�
 
 | 现象 | 原因 / 解决办法 |
 |------|----------------|
+| 提示「读不到网页端口」，下面跟着一段 yaml | 新版会把 yaml 的 http: 段原样打出来，看它有没有 address 行；没有就是 yaml 结构变了 |
 | 连不上，但 root / 模块 / 端口探测都正常 | 八成是 `AndroidManifest.xml` 少了 `android:usesCleartextTraffic="true"`，系统把明文 HTTP 拦了 |
 | 打开显示「没有 root」 | 首次启动的 root 授权弹窗被拒了；到 Magisk/KSU 里给这个 App 放权 |
 | 显示「没装模块」 | `/data/adb/modules/AdGuardHome` 不存在；先刷 `modules/` 下的模块 |

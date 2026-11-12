@@ -95,27 +95,75 @@ object Shell {
     }
 
     /** 网页后台端口。表达式照抄模块 action.sh（不要改成 GNU 扩展写法）。 */
-    fun detectWebPort(): Int = try {
-        su(
-            "sed -n 's/^[[:space:]]*address: 127\\.0\\.0\\.1:\\([0-9]*\\).*/\\1/p' $YAML 2>/dev/null | head -n 1",
-        ).trim().toIntOrNull() ?: 0
+    /**
+     * 网页后台端口。
+     *
+     * 这里**故意一个反斜杠都不用**。
+     *
+     * 之前照抄模块 action.sh 的 sed 表达式，但在 Kotlin 字符串里多写了一层转义，
+     * 实际发给 sed 的是两个反斜杠（转义后的反斜杠 + 任意字符），永远匹配不到，
+     * 端口恒为 0 —— 表现就是「找不到端口，连接不到 AGH」。
+     *
+     * 现在的做法是「先取 http: 段，再取最后一个冒号后面的数字」，
+     * 不依赖 sed 对 BRE 分组的实现差异（Android 是 toybox sed，跟 GNU sed 不完全一样）。
+     */
+    fun detectWebPort(): Int {
+        yamlHttpAddress()?.let { return it }
+        return try {
+            su("grep -m1 'address:' $YAML 2>/dev/null | sed 's/.*://' | sed 's/[^0-9]//g'", 10)
+                .trim().toIntOrNull() ?: 0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    /** 从 http: 段里取 address 行的端口；取不到返回 null。 */
+    private fun yamlHttpAddress(): Int? {
+        val out = try {
+            su(
+                "sed -n '/^http:/,/^[^[:space:]]/p' $YAML 2>/dev/null | " +
+                    "grep -m1 'address:' | sed 's/.*://' | sed 's/[^0-9]//g'",
+                10,
+            ).trim()
+        } catch (_: Exception) {
+            return null
+        }
+        return out.toIntOrNull()?.takeIf { it in 1..65535 }
+    }
+
+    /** yaml 文件在不在。 */
+    fun yamlExists(): Boolean = try {
+        su("[ -f $YAML ] && echo yes || echo no", 10).contains("yes")
     } catch (_: Exception) {
-        0
+        false
+    }
+
+    /** 端口探测失败时把 http: 段原样捞出来，方便定位到底哪里不对。 */
+    fun yamlHttpSection(): String = if (!yamlExists()) {
+        "找不到 $YAML"
+    } else {
+        try {
+            su("sed -n '/^http:/,/^[^[:space:]]/p' $YAML 2>&1 | head -n 12", 10)
+        } catch (e: Exception) {
+            "读 $YAML 失败：" + (e.message ?: "")
+        }
     }
 
     /** DNS 监听端口。表达式照抄模块 restart.sh（只在 dns: 段里找 port:）。 */
+    /** DNS 监听端口。同样不用反斜杠：先取 dns: 段，再取第一个 port: 的数字。 */
     fun detectDnsPort(): Int {
         val fromYaml = try {
             su(
-                "sed -n '/^dns:/,/^[^[:space:]]/s/^[[:space:]]*port:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' " +
-                    "$YAML 2>/dev/null | head -n 1",
+                "sed -n '/^dns:/,/^[^[:space:]]/p' $YAML 2>/dev/null | " +
+                    "grep -m1 -E '^[[:space:]]*port:' | sed 's/.*:[[:space:]]*//' | sed 's/[^0-9]//g'",
+                10,
             ).trim().toIntOrNull() ?: 0
         } catch (_: Exception) {
             0
         }
         if (fromYaml > 0) return fromYaml
         return try {
-            su("sed -n 's/^redir_port=\\([0-9]*\\).*/\\1/p' $CONF 2>/dev/null | head -n 1", 10)
+            su("grep -m1 '^redir_port=' $CONF 2>/dev/null | sed 's/.*=//' | sed 's/[^0-9]//g'", 10)
                 .trim().toIntOrNull() ?: 0
         } catch (_: Exception) {
             0
@@ -123,9 +171,12 @@ object Shell {
     }
 
     /** iptables 实际把 53 劫持到哪个端口。跟 DNS 端口不一致就是断网元凶。 */
+    /** iptables 实际把 53 劫持到哪个端口。跟 DNS 端口不一致就是断网元凶。 */
     fun detectHijackPort(): Int = try {
         su(
-            "iptables -t nat -S ADGUARD 2>/dev/null | sed -n 's/.*--to-ports \\([0-9]*\\).*/\\1/p' | head -n 1",
+            "iptables -t nat -S ADGUARD 2>/dev/null | " +
+                "grep -m1 -e '--to-ports' | sed 's/.*--to-ports //' | sed 's/[^0-9]//g'",
+            10,
         ).trim().toIntOrNull() ?: 0
     } catch (_: Exception) {
         0
@@ -135,9 +186,11 @@ object Shell {
      * AGH 在不在跑。用模块自己那套扫 /proc 的办法，不依赖 ps（部分 ROM 的 ps 很残）。
      */
     fun aghRunning(): Boolean = try {
+        // 之前多写了一层转义，实际发出去的是字面引号，文件名带引号必然打不开，
+        // 这个函数恒为 false。现在整个命令里没有反斜杠，$p 正常展开。
         su(
-            "for p in /proc/[0-9]*; do c=; IFS= read -r c < \"\$p/cmdline\" 2>/dev/null; " +
-                "case \"\$c\" in $BIN*) echo yes; break;; esac; done",
+            "for p in /proc/[0-9]*; do " +
+                "grep -q '$BIN' \$p/cmdline 2>/dev/null && { echo yes; break; }; done",
             10,
         ).contains("yes")
     } catch (_: Exception) {

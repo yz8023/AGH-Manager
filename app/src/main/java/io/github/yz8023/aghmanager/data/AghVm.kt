@@ -183,8 +183,11 @@ class AghVm : ViewModel() {
                     }
                     val port = Prefs.portOverride.takeIf { it > 0 } ?: Shell.detectWebPort()
                     if (port <= 0) {
+                        // 把 yaml 的 http: 段原样带出来，一眼就能看出是文件不存在、
+                        // 缩进变了、还是 address 行的写法跟预期不一样。
                         return@withContext Conn.NO_PORT to
-                            "读不到 AGH 的网页端口（yaml 里的 http.address）"
+                            "读不到 AGH 的网页端口（yaml 里 http: 段的 address）\n\n" +
+                            Shell.yamlHttpSection()
                     }
                     AghApi.port = port
                     AghApi.user = Prefs.user
