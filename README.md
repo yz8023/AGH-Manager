@@ -7,35 +7,46 @@
 - 产物 1.5 MB（R8 之后，单 dex）
 - 需要 root，但**只用在两个地方**：读 AGH 端口、执行重启类操作。其余全走 HTTP
 
-## UI 壳：ZeroUI
+## UI 壳：ZeroUI（整个应用模块直接 fork）
 
-界面用的是 [Xocio/ZeroUI](https://github.com/Xocio/ZeroUI)（Apache-2.0）的 `kit` 模块，
-它的卖点就是「一套代码、两种设计语言」：
+界面用的是 [Xocio/ZeroUI](https://github.com/Xocio/ZeroUI)（Apache-2.0）。
 
-- **Miuix**（小米 HyperOS 风：大圆角、毛玻璃、弹性滚动）
-- **Material 3**（原生安卓风）
+**这一版不是「用了它的几个组件」，而是把它的 `app` 模块整个搬过来当骨架，
+只替换页面里的业务内容。** 之前自己搭的 `Scaffold + TopAppBar + ZeroNavigationBar`
+那套已经全部删掉了 —— 那套的导航栏是浮在内容之上的固定 16dp 占位，
+正是「内容被导航栏遮住、显示不全」的根因。
 
-在 App 里「更多 → 外观」可随时切换，切完立刻生效，全 App 的控件/弹窗/导航栏都跟着换。
+ZeroUI 的做法是：`MainScreen` 用 `BoxWithConstraints` 分四种布局
+（侧边导航栏 / Material 3 / 液态玻璃 / 默认），**每一种都把自己算出的底部占位
+`bottomPadding` 作为参数传给页面**，页面再交给 `ZeroPageFrame(bottomInset = …)`。
+本 App 原样照抄这个契约，所以不管导航栏是悬浮、停靠还是变成侧边栏，内容都不会被压住。
 
-`kit/` 目录是从 ZeroUI 直接拷过来的（8389 行 Kotlin），只删掉了 `maven-publish`
-和测试依赖，没有改动它的任何逻辑。
+`kit/` 目录（ZeroUI 的组件库，8389 行）**一行没改**，只删了 `maven-publish` 和测试依赖。
 
 ## 怎么套的 ZeroUI 壳
 
-不是「用了一下它的几个组件」，而是把它的应用骨架原样搬过来：
-
-| ZeroUI 原版 | 本 App |
+| ZeroUI 原版 | 本 App（同一套代码结构，只换内容） |
 |---|---|
-| `AppRoot(welcomeCompleted, pageTransition)` | `AppRoot.kt` 的 `AghApp()`：没看过引导走 WelcomeScreen，看过进导航图 |
-| `rememberNavController<AppRoute>(AppRoute.Main)` | `rememberNavController<Route>(Route.Main)` |
-| `ZeroNavHost` + `page<T>(controller) { }` | 同样用法，8 个二级页（含预测性返回 + 转场动画） |
-| `AppRoute : NavKey` 密封接口 + `@Serializable data object` | `ui/nav/Route.kt` 同样结构 |
-| 二级页用 `ZeroPageFrame(title, onBack, bottomInset)` 包 | `AppRoot.kt` 里的 `SubPage()` |
-| `WelcomeScreen` 横向分页 + 环境检查 + 底部按钮条 | `WelcomeScreen.kt`，检查项换成 root / 模块 / 端口 / 进程 / 接口 |
-| `AnimatedContent` + `ZeroMotion.crossFade()` 切换 | 同样 |
-| `MiuixIcons.*` 图标（156 个） | 导航栏、二级页入口、引导页全部用官方图标 |
+| `ZeroApp` → `AppContainer` → `MainActivity` | 同一条依赖链，`AppContainer` 里加了 `AghVm` |
+| `AppRoot(welcomeCompleted, pageTransition)` + `AnimatedContent(ZeroMotion.crossFade())` | 原样；没看过引导走欢迎页，看过进导航图 |
+| `ZeroNavHost` + `page<AppRoute.X>(controller)` + `pushUnique` | 原样，10 个二级页（含预测性返回 + 转场动画） |
+| `AppRoute : NavKey` 的 `@Serializable` 密封接口 | 原样，`navigation/AppRoute.kt` |
+| 二级页用 `ZeroPageFrame(title, onBack, bottomInset, snackbarHost)` 包 | 原样，`AppRoot.kt` 里的 `SettingsPage()` |
+| `MainScreen` 把 `bottomPadding` 传给每个标签页 | 原样，四个标签页都收到底部占位 |
+| `WelcomeScreen` 横向分页 + 检查项 + 底部按钮条 | 原样，检查项换成 root / 模块 / 端口 / 接口 |
+| `ThemeSettingsPage`、`AppSettingsScreen` 等整页 | 原样保留，这就是「外观 / 应用设置」的来源 |
+| `SettingIcons`（带色块的图标） | 原样，保证设置页配色统一 |
+| `MiuixIcons.*` 官方图标（156 个） | 导航栏、操作行、引导页全部用官方图标 |
 
-`kit/` 下 8389 行 Kotlin **一行没改**（只删了 `maven-publish` 和测试依赖）。
+### 配色怎么保证一致
+
+自己写的组件一律只用 `ZeroTheme.colors.*` 这 12 个语义色
+（`page / card / content / contentMuted / accent / onAccent / accentContainer /
+onAccentContainer / outline / danger / onDanger / success`）。
+
+这层是 ZeroUI 在 Miuix 和 Material 3 **两套配色之上做的统一映射**，
+所以切换界面风格时颜色会整体跟着变，不会出现两套调色板混着用。
+界面里没有硬编码色值。
 
 ## 工程结构
 
@@ -46,27 +57,30 @@ android/
 ├── gradle/libs.versions.toml    # 版本都在这里，跟 ZeroUI 原版一致
 ├── gradle.properties            # 内存调优（小内存机器专用，见下）
 ├── build.sh                     # 一键构建（自动下载 JDK21 / SDK / Gradle）
-├── kit/                         # ZeroUI 的 UI 壳（Apache-2.0，8389 行，未改）
+├── kit/                         # ZeroUI 的组件库（Apache-2.0，8389 行，未改）
 └── app/src/main/kotlin/io/github/yz8023/aghmanager/
-    ├── MainActivity.kt          # 唯一 Activity
-    ├── ui/
-    │   ├── AppRoot.kt           # ZeroNavHost 导航图 + 底部标签页 + 连接状态机
-    │   ├── WelcomeScreen.kt     # 首次启动引导（欢迎/环境检查/完成三页）
-    │   ├── UiStyleState.kt      # Miuix ↔ Material 3 的全局开关
-    │   ├── nav/Route.kt         # NavKey 路由（照抄 ZeroUI 的 AppRoute）
-    │   ├── Icons.kt             # 备用矢量图标（导航栏等处用的是 MiuixIcons）
-    │   ├── Common.kt            # 统计卡片、柱状图、状态点等公共组件
-    │   ├── ScreensA.kt          # 仪表盘、查询日志
-    │   ├── ScreensB.kt          # 过滤规则、DNS 设置
-    │   ├── ScreensC.kt          # DNS 重写、客户端
-    │   └── ScreensD.kt          # 加密设置、系统运维、外观
-    └── data/
-        ├── AghApi.kt            # HTTP 客户端（HttpURLConnection + Basic 认证）
-        ├── Model.kt             # 数据类与解析（org.json，全程 opt* 兜底）
-        ├── Shell.kt             # root 操作（su）
-        └── AghVm.kt             # ViewModel + 连接状态机 + 配置持久化
-```
-
+    ├── ZeroApp.kt               # Application，持有 AppContainer
+    ├── MainActivity.kt          # 唯一 Activity，ZeroTheme + AppRoot
+    ├── AppRoot.kt               # 导航图（照抄 ZeroUI）
+    ├── core/AppContainer.kt     # 依赖容器 + appViewModel
+    ├── navigation/AppRoute.kt   # NavKey 路由（照抄 ZeroUI）
+    ├── data/
+    │   ├── AghApi.kt            # HTTP 客户端（HttpURLConnection + Basic 认证）
+    │   ├── Model.kt             # 数据类与解析（org.json，全程 opt* 兜底）
+    │   ├── Shell.kt             # root 操作（su）
+    │   ├── AghVm.kt             # ViewModel：连接状态机 + 业务动作
+    │   ├── SettingsRepository.kt  # ZeroUI 的外观设置持久化
+    │   └── AppServices.kt       # ZeroUI 的语言 / 桌面图标 / 崩溃日志
+    ├── feature/
+    │   ├── main/MainScreen.kt   # 底部导航（照抄 ZeroUI，四种布局分支）
+    │   ├── main/MainTabs.kt     # 四个标签页：概览 / 过滤 / 日志 / 设置
+    │   ├── home/HomeScreen.kt   # 概览：状态卡、快捷操作、统计、端口告警
+    │   ├── filter/FilterScreen.kt  # 过滤：防护、安全浏览、家长控制、订阅列表
+    │   ├── logs/LogsScreen.kt   # 日志：查询日志 / 运行日志
+    │   ├── tools/ToolsScreen.kt # 设置：服务控制、网络急救、接口凭据
+    │   ├── agh/AghCommon.kt     # 通用组件（统一走 ZeroTheme.colors）
+    │   ├── welcome/             # 引导页（照抄 ZeroUI 的分页与动效）
+    │   └── settings/            # 主题 / 应用设置 / 关于（ZeroUI 原版页面）
 ## 数据从哪来
 
 | 来源 | 用途 | 需不需要 root |
@@ -81,32 +95,20 @@ android/
 
 ## 功能清单（按实际接口实现）
 
+四个底部标签页：
+
+| 标签页 | 内容 | 用到的接口 |
+|--------|------|-----------|
+| 概览 | 运行状态、版本、DNS 监听地址、四格统计、拦截最多的域名、端口不一致告警 | `/control/status`、`/control/stats` |
+| 过滤 | 防护总开关、安全浏览、家长控制、订阅列表开关、更新规则 | `/control/protection`、`/control/safebrowsing/{status,enable,disable}`、`/control/parental/{status,enable,disable}`、`/control/filtering/{status,set_url}`、`/control/filtering/refresh` |
+| 日志 | 查询日志（域名 / 客户端 / 命中规则 / 放行或拦截）、运行日志、环境自检 | `/control/querylog?limit=N`、`/control/stats_reset`、`su -c tail` |
+| 设置 | 重启 AGH / 重启代理 / 更新规则 / 清缓存 / 重置统计、断网急救、接口凭据 | `/control/cache_clear`、`/control/stats_reset` + shell 操作 |
+
+「设置」页底部还有入口进 **应用设置**（主题、语言、导航栏、主页背景、关于、
+开源许可、贡献者）—— 这些是 ZeroUI 原版页面，原样保留。
+
 AGH 的接口列表是从**模块里那个二进制**里翻出来的，不是照抄上游文档 ——
 上游 OpenAPI 里有的接口，这个魔改版不一定有。
-
-| 栏目 | 用到的接口 |
-|------|-----------|
-| 仪表盘 | `/control/status`、`/control/stats`、`/control/protection` |
-| 查询日志 | `/control/querylog`、`/control/querylog_clear`、`/control/querylog/config[update]` |
-| 过滤规则 | `/control/filtering/status|config|add_url|remove_url|set_url|set_rules|refresh|check_host`、`/control/safebrowsing/*`、`/control/parental/*`、`/control/stats/config[update]`、`/control/stats_reset` |
-| DNS 设置 | `/control/dns_info`、`/control/dns_config`、`/control/test_upstream_dns`、`/control/cache_clear` |
-| DNS 重写 | `/control/rewrite/list|add|delete|update` |
-| 客户端 | `/control/clients`、`/control/clients/add|delete|update` |
-| 加密设置 | `/control/tls/status`、`/control/tls/configure` |
-| 系统运维 | `/control/access/list|set` + 上面那些 shell 操作 |
-
-### 这个版本的 AGH 没有的功能
-
-直接对二进制做过字节级查找，**下面这几个接口不存在**，所以 App 里没有对应栏目：
-
-- **DHCP 服务端**（`/control/dhcp/*` 全系列）
-- **拦截服务**（`/control/blocked_services/*`）
-- **安全搜索**（`/control/safesearch/*`）
-
-另外，老教程里常见的 `/control/set_upstreams_config` 也**不存在**，
-本 App 用的是新名 `/control/dns_config`；上游测速接口叫 `/control/test_upstream`，
-这个版本是 `/control/test_upstream_dns`。
-
 ## 编译
 
 ### 本地一键编译
@@ -183,9 +185,9 @@ v2.0 里点「重启 AGH」会把手机搞到只能重启，根因有两个，�
 | 显示「没装模块」 | `/data/adb/modules/AdGuardHome` 不存在；先刷 `modules/` 下的模块 |
 | 显示「AGH 没在跑」 | 读不到 yaml 里的 `http.address`；点「尝试启动 AGH」，不行就去看日志 |
 | 某页显示「这个版本的 AGH 没有该功能（HTTP 404）」 | 这个二进制确实没编译该功能，不是 App 的 bug |
-| 仪表盘顶部红了：端口不一致 | DNS 监听端口和 iptables 劫持端口对不上，这是断网主因；去系统运维点「重启 AGH」 |
-| 改了密码连不上 | 更多 → 系统运维 → 连接设置，把新密码填进去保存 |
-| 点了重启之后整个手机上不了网 | 别重启手机：更多 → 系统运维 → 断网急救 → 紧急恢复网络，网络立刻回来 |
-| 紧急恢复之后想要过滤回来 | 同页面点「重新应用规则」，或点「重启 AGH」 |
-| 想知道到底哪里不对 | 更多 → 系统运维 → 生成自检报告，复制出来发给我 |
-| 想重新看引导页 | 清除 App 数据，或卸载重装 |
+| 概览页出现红色「端口不一致」卡片 | DNS 监听端口和 iptables 劫持端口对不上，这是断网主因；卡片上直接有「重新应用 iptables 规则」按钮 |
+| 改了密码连不上 | 设置 → 管理接口，改完点「保存并重新连接」 |
+| 点了重启之后整个手机上不了网 | 别重启手机：设置 → 网络急救 → 紧急恢复网络，网络立刻回来 |
+| 紧急恢复之后想要过滤回来 | 同页面点「重新应用 iptables 规则」，或点「重启 AGH」 |
+| 想知道到底哪里不对 | 设置 → 网络急救 → 环境自检 |
+| 想重新看引导页 | 应用设置里最下方有「重新播放引导页」 |
