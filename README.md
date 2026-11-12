@@ -20,6 +20,23 @@
 `kit/` 目录是从 ZeroUI 直接拷过来的（8389 行 Kotlin），只删掉了 `maven-publish`
 和测试依赖，没有改动它的任何逻辑。
 
+## 怎么套的 ZeroUI 壳
+
+不是「用了一下它的几个组件」，而是把它的应用骨架原样搬过来：
+
+| ZeroUI 原版 | 本 App |
+|---|---|
+| `AppRoot(welcomeCompleted, pageTransition)` | `AppRoot.kt` 的 `AghApp()`：没看过引导走 WelcomeScreen，看过进导航图 |
+| `rememberNavController<AppRoute>(AppRoute.Main)` | `rememberNavController<Route>(Route.Main)` |
+| `ZeroNavHost` + `page<T>(controller) { }` | 同样用法，8 个二级页（含预测性返回 + 转场动画） |
+| `AppRoute : NavKey` 密封接口 + `@Serializable data object` | `ui/nav/Route.kt` 同样结构 |
+| 二级页用 `ZeroPageFrame(title, onBack, bottomInset)` 包 | `AppRoot.kt` 里的 `SubPage()` |
+| `WelcomeScreen` 横向分页 + 环境检查 + 底部按钮条 | `WelcomeScreen.kt`，检查项换成 root / 模块 / 端口 / 进程 / 接口 |
+| `AnimatedContent` + `ZeroMotion.crossFade()` 切换 | 同样 |
+| `MiuixIcons.*` 图标（156 个） | 导航栏、二级页入口、引导页全部用官方图标 |
+
+`kit/` 下 8389 行 Kotlin **一行没改**（只删了 `maven-publish` 和测试依赖）。
+
 ## 工程结构
 
 ```
@@ -29,12 +46,15 @@ android/
 ├── gradle/libs.versions.toml    # 版本都在这里，跟 ZeroUI 原版一致
 ├── gradle.properties            # 内存调优（小内存机器专用，见下）
 ├── build.sh                     # 一键构建（自动下载 JDK21 / SDK / Gradle）
-├── kit/                         # ZeroUI 的 UI 壳（Apache-2.0）
+├── kit/                         # ZeroUI 的 UI 壳（Apache-2.0，8389 行，未改）
 └── app/src/main/kotlin/io/github/yz8023/aghmanager/
     ├── MainActivity.kt          # 唯一 Activity
     ├── ui/
-    │   ├── App.kt               # 主题 + 底部导航 + 连接状态机
-    │   ├── Icons.kt             # 手搓的图标（没引 material-icons-extended）
+    │   ├── AppRoot.kt           # ZeroNavHost 导航图 + 底部标签页 + 连接状态机
+    │   ├── WelcomeScreen.kt     # 首次启动引导（欢迎/环境检查/完成三页）
+    │   ├── UiStyleState.kt      # Miuix ↔ Material 3 的全局开关
+    │   ├── nav/Route.kt         # NavKey 路由（照抄 ZeroUI 的 AppRoute）
+    │   ├── Icons.kt             # 备用矢量图标（导航栏等处用的是 MiuixIcons）
     │   ├── Common.kt            # 统计卡片、柱状图、状态点等公共组件
     │   ├── ScreensA.kt          # 仪表盘、查询日志
     │   ├── ScreensB.kt          # 过滤规则、DNS 设置
@@ -135,6 +155,26 @@ apksigner verify aligned.apk
 > 注意：不能用 JDK 21 默认生成的 **PKCS12** 密钥库，`apksigner` 读不了
 > （报 `Mac.getInstance` 的错）。用 `-storetype JKS`。
 
+## 重启 AGH 为什么会断网（已修）
+
+v2.0 里点「重启 AGH」会把手机搞到只能重启，根因有两个，都在 `Shell.kt`：
+
+1. **用 `su()` 同步执行了 `restart.sh`**。它内部会 `nsenter ... &` 拉起 AGH，
+   AGH 继承了 su 的 stdout 管道，管道不关 → 读输出的线程一直阻塞 → 超时后
+   `destroyForcibly()` 把整个进程组连同刚拉起来的 AGH 一起杀掉。
+   此时 iptables 的 53 端口劫持还挂着，所有 DNS 都被送到一个死端口 → 彻底断网。
+2. **兜底启动命令写错了**。我原来用的是 `nsenter -t 1 -m`，而模块 20261111 的
+   iptables 是按「uid 0 gid 9000 放行」写的，必须是 `nsenter -G 9000 -t 1`。
+   少了 `-G 9000`，AGH 自己的 DNS 查询会被劫持回它自己 → DNS 自噬。
+
+现在改成：
+
+- 所有可能拉起后台进程的命令走 `detached()`：stdin/stdout/stderr 全重定向 + 末尾 `&`，
+  su 立刻返回，**绝不 destroyForcibly**
+- 启动命令与 `service.sh` / `restart.sh` 逐字一致（含 `-G 9000` 和那三个参数）
+- 重启后轮询最多 30 秒确认进程真的起来了，起不来就明确报错并提示用「紧急恢复网络」
+- 端口解析表达式照抄模块 `action.sh` / `restart.sh` 里验证过的写法
+
 ## 排错
 
 | 现象 | 原因 / 解决办法 |
@@ -145,4 +185,7 @@ apksigner verify aligned.apk
 | 某页显示「这个版本的 AGH 没有该功能（HTTP 404）」 | 这个二进制确实没编译该功能，不是 App 的 bug |
 | 仪表盘顶部红了：端口不一致 | DNS 监听端口和 iptables 劫持端口对不上，这是断网主因；去系统运维点「重启 AGH」 |
 | 改了密码连不上 | 更多 → 系统运维 → 连接设置，把新密码填进去保存 |
+| 点了重启之后整个手机上不了网 | 别重启手机：更多 → 系统运维 → 断网急救 → 紧急恢复网络，网络立刻回来 |
+| 紧急恢复之后想要过滤回来 | 同页面点「重新应用规则」，或点「重启 AGH」 |
 | 想知道到底哪里不对 | 更多 → 系统运维 → 生成自检报告，复制出来发给我 |
+| 想重新看引导页 | 清除 App 数据，或卸载重装 |

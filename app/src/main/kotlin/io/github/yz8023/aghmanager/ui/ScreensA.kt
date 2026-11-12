@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
@@ -16,12 +17,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zeroui.kit.components.AccentBanner
+import com.zeroui.kit.components.BreathingDot
+import com.zeroui.kit.components.PullToRefresh
 import com.zeroui.kit.components.ArrowPreference
 import com.zeroui.kit.components.Card
 import com.zeroui.kit.components.DropdownPreference
@@ -37,6 +41,7 @@ import com.zeroui.kit.theme.ZeroTheme
 import io.github.yz8023.aghmanager.data.AghApi
 import io.github.yz8023.aghmanager.data.AghVm
 import io.github.yz8023.aghmanager.data.QueryLogEntry
+import io.github.yz8023.aghmanager.data.StatusInfo
 import io.github.yz8023.aghmanager.data.b
 import io.github.yz8023.aghmanager.data.i
 import io.github.yz8023.aghmanager.data.s
@@ -62,7 +67,13 @@ fun DashboardScreen(vm: AghVm) {
     val hijackPort by vm.hijackPort.collectAsStateWithLifecycle()
 
     var chartMode by remember { mutableStateOf(0) }
+    val busy by vm.busy.collectAsStateWithLifecycle()
 
+    PullToRefresh(
+        isRefreshing = busy,
+        onRefresh = { vm.detect() },
+        modifier = Modifier.fillMaxSize(),
+    ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -201,6 +212,39 @@ fun DashboardScreen(vm: AghVm) {
                     }
                 }
             }
+        }
+    }
+    }
+}
+
+@Composable
+private fun HeroCard(status: StatusInfo, running: Boolean) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (running) "AGH 运行中" else "AGH 已停止",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (running) ZeroTheme.colors.success else ZeroTheme.colors.danger,
+                )
+                Text(
+                    text = listOfNotNull(
+                        status.version.takeIf { it.isNotBlank() }?.let { "v$it" },
+                        "127.0.0.1:${AghApi.port}".takeIf { AghApi.port > 0 },
+                    ).joinToString("  ·  "),
+                    fontSize = 12.sp,
+                    color = ZeroTheme.colors.contentMuted,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            BreathingDot(
+                modifier = Modifier.size(14.dp),
+                color = if (running) ZeroTheme.colors.success else ZeroTheme.colors.danger,
+            )
         }
     }
 }

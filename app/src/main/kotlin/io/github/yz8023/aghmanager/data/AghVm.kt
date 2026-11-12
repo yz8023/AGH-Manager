@@ -52,7 +52,20 @@ object Prefs {
     var portOverride: Int
         get() = p().getInt("port", 0)
         set(v) = p().edit().putInt("port", v).apply()
+
+    /** 引导页看没看过 */
+    var welcomeDone: Boolean
+        get() = p().getBoolean("welcome", false)
+        set(v) = p().edit().putBoolean("welcome", v).apply()
 }
+
+/** 引导页 / 自检里的一项检查结果。 */
+data class CheckItem(
+    val id: String,
+    val label: String,
+    val ok: Boolean,
+    val detail: String = "",
+)
 
 class AghVm : ViewModel() {
 
@@ -85,10 +98,56 @@ class AghVm : ViewModel() {
 
     private var started = false
 
+    private val _checks = MutableStateFlow<List<CheckItem>>(emptyList())
+    val checks: StateFlow<List<CheckItem>> = _checks.asStateFlow()
+
+    private val _checking = MutableStateFlow(false)
+    val checking: StateFlow<Boolean> = _checking.asStateFlow()
+
     fun startOnce() {
         if (started) return
         started = true
         detect()
+    }
+
+    /** 引导页的环境检查：root / 模块 / AGH 进程 / 接口连通，逐项跑一遍。 */
+    fun runSetupChecks() {
+        viewModelScope.launch {
+            _checking.value = true
+            val result = withContext(Dispatchers.IO) {
+                val list = mutableListOf<CheckItem>()
+                val root = Shell.hasRoot()
+                list += CheckItem("root", "已获取 root 权限", root,
+                    if (root) "" else "首次打开请允许 root 授权，否则读不到 AGH 端口")
+                val mod = if (root) Shell.moduleInstalled() else false
+                list += CheckItem("module", "AGH 模块已安装", mod,
+                    if (mod) "" else "没找到 /data/adb/modules/AdGuardHome")
+                val port = if (mod) Shell.detectWebPort() else 0
+                list += CheckItem("port", "读到网页端口", port > 0,
+                    if (port > 0) "127.0.0.1:$port" else "AdGuardHome.yaml 里没有 http.address")
+                val running = if (mod) Shell.aghRunning() else false
+                list += CheckItem("running", "AGH 正在运行", running,
+                    if (running) "" else "进程没起来，进 App 后点「重启 AGH」")
+                var api = false
+                var apiDetail = ""
+                if (port > 0) {
+                    AghApi.port = port
+                    AghApi.user = Prefs.user
+                    AghApi.pass = Prefs.pass
+                    api = try {
+                        AghApi.obj("/control/status"); true
+                    } catch (e: Exception) {
+                        apiDetail = errMessageOf(e); false
+                    }
+                } else {
+                    apiDetail = "端口未知，跳过"
+                }
+                list += CheckItem("api", "管理接口可连通", api, apiDetail)
+                list
+            }
+            _checks.value = result
+            _checking.value = false
+        }
     }
 
     fun toast(msg: String) { _toast.value = msg }
@@ -98,6 +157,7 @@ class AghVm : ViewModel() {
     /** 探测：root → 模块 → 端口 → 接口。任何一步失败都给出明确原因。 */
     fun detect() {
         viewModelScope.launch {
+            _busy.value = true
             _conn.value = Conn.DETECTING
             _message.value = "正在检测环境…"
             val result: Pair<Conn, String> = withContext(Dispatchers.IO) {
@@ -123,6 +183,7 @@ class AghVm : ViewModel() {
                     Conn.ERR to (e.message ?: "未知错误")
                 }
             }
+            _busy.value = false
             _conn.value = result.first
             _message.value = result.second
             if (result.first == Conn.OK) loadStats()
@@ -180,6 +241,12 @@ class AghVm : ViewModel() {
     fun resetStats() = act("重置统计") {
         AghApi.post("/control/stats_reset"); "已重置统计"
     }
+
+    /** 断网急救：撤掉 53 端口劫持，让网络先恢复。 */
+    fun restoreNetwork() = act("紧急恢复网络") { Shell.restoreNetwork() }
+
+    /** 恢复劫持规则（紧急恢复之后想重新开过滤时用）。 */
+    fun reapplyIptables() = act("重新应用 iptables") { Shell.reapplyIptables() }
 
     fun loadLog() = act("读取日志") {
         val text = Shell.tailLog()

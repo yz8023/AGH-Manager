@@ -310,6 +310,33 @@ fun SystemScreen(vm: AghVm) {
         }
 
         item {
+            SectionTitle(text = "断网急救")
+            Card {
+                AccentBanner(
+                    text = "如果点了「重启 AGH」之后整个手机都上不了网：那是 AGH 没起来，" +
+                        "但 53 端口的劫持规则还挂着，所有 DNS 都被送到一个没人监听的端口。" +
+                        "点下面的按钮直接把劫持撤掉，网络立刻恢复（代价是暂时没有广告过滤）。",
+                    danger = true,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TextButton(
+                        text = "紧急恢复网络",
+                        onClick = { vm.restoreNetwork() },
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        text = "重新应用规则",
+                        onClick = { vm.reapplyIptables() },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        item {
             SectionTitle(text = "日志与自检")
             Card {
                 Row(
