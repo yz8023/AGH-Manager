@@ -19,15 +19,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.zeroui.kit.components.ArrowPreference
 import com.zeroui.kit.components.Card
 import com.zeroui.kit.components.ListCard
 import com.zeroui.kit.components.PreferenceIcon
 import com.zeroui.kit.components.SectionTitle
 import com.zeroui.kit.components.SettingIcons
+import com.zeroui.kit.components.SwitchPreference
 import com.zeroui.kit.components.Text
 import com.zeroui.kit.components.TextButton
 import com.zeroui.kit.components.TextField
+import com.zeroui.kit.components.ArrowPreference
 import com.zeroui.kit.components.ZeroPageFrame
 import com.zeroui.kit.theme.ZeroTheme
 import io.github.yz8023.aghmanager.R
@@ -44,15 +45,19 @@ import io.github.yz8023.aghmanager.navigation.AppRoute
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Redo
-import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Reset
 import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.icon.extended.Undo
 import top.yukonga.miuix.kmp.icon.extended.Update
 
-/** 设置页：AGH 服务控制、网络急救、接口凭据、应用设置入口。 */
+/**
+ * 管理页 —— 这一页就是 AGH 网页端左侧那排侧边栏，做成能直接点的索引。
+ *
+ * 之前这些功能全平铺在四个标签页里（有的根本没做），找不到是必然的。
+ * 现在按网页端的分组摆出来：常规设置 / DNS 设置 / 客户端 / DNS 重写 /
+ * 访问控制 / 加密设置，点进去各是一个二级页。
+ */
 @Composable
 fun ToolsScreen(
     bottomPadding: Dp,
@@ -80,7 +85,58 @@ fun ToolsScreen(
                 item { ConnBanner(conn = conn, message = message, onRetry = vm::detect) }
             }
 
-            item { SectionTitle(stringResource(R.string.settings_service_section)) }
+            // ---------------- AGH 设置（对应网页端侧边栏 Settings） ----------------
+            item { SectionTitle(stringResource(R.string.manage_general)) }
+            item {
+                ListCard(AghCardModifier) {
+                    ArrowPreference(
+                        title = stringResource(R.string.manage_general),
+                        summary = stringResource(R.string.manage_general_sub),
+                        startAction = { PreferenceIcon(SettingIcons.theme) },
+                        onClick = { onNavigate(AppRoute.General) },
+                    )
+                    ArrowPreference(
+                        title = stringResource(R.string.manage_dns),
+                        summary = stringResource(R.string.manage_dns_sub),
+                        startAction = { PreferenceIcon(SettingIcons.layers) },
+                        onClick = { onNavigate(AppRoute.Dns) },
+                    )
+                }
+            }
+
+            // ---------------- 客户端 / 重写 / 访问控制 ----------------
+            item { SectionTitle(stringResource(R.string.manage_clients)) }
+            item {
+                ListCard(AghCardModifier) {
+                    ArrowPreference(
+                        title = stringResource(R.string.manage_clients),
+                        summary = stringResource(R.string.manage_clients_sub),
+                        startAction = { PreferenceIcon(SettingIcons.about) },
+                        onClick = { onNavigate(AppRoute.Clients) },
+                    )
+                    ArrowPreference(
+                        title = stringResource(R.string.manage_rewrite),
+                        summary = stringResource(R.string.manage_rewrite_sub),
+                        startAction = { PreferenceIcon(SettingIcons.translate) },
+                        onClick = { onNavigate(AppRoute.Rewrite) },
+                    )
+                    ArrowPreference(
+                        title = stringResource(R.string.manage_access),
+                        summary = stringResource(R.string.manage_access_sub),
+                        startAction = { PreferenceIcon(SettingIcons.hideLauncher) },
+                        onClick = { onNavigate(AppRoute.Access) },
+                    )
+                    ArrowPreference(
+                        title = stringResource(R.string.manage_tls),
+                        summary = stringResource(R.string.manage_tls_sub),
+                        startAction = { PreferenceIcon(SettingIcons.keyColor) },
+                        onClick = { onNavigate(AppRoute.Tls) },
+                    )
+                }
+            }
+
+            // ---------------- 运维与急救 ----------------
+            item { SectionTitle(stringResource(R.string.manage_ops)) }
             item {
                 ListCard(AghCardModifier) {
                     ActionRow(
@@ -93,30 +149,6 @@ fun ToolsScreen(
                         icon = MiuixIcons.Update,
                         onClick = vm::restartBox,
                     )
-                    ActionRow(
-                        text = stringResource(R.string.act_refresh_filters),
-                        icon = MiuixIcons.Refresh,
-                        onClick = vm::refreshFilters,
-                        enabled = ready,
-                    )
-                    ActionRow(
-                        text = stringResource(R.string.act_clear_cache),
-                        icon = MiuixIcons.Delete,
-                        onClick = vm::clearCache,
-                        enabled = ready,
-                    )
-                    ActionRow(
-                        text = stringResource(R.string.act_reset_stats),
-                        icon = MiuixIcons.Delete,
-                        onClick = vm::resetStats,
-                        enabled = ready,
-                    )
-                }
-            }
-
-            item { SectionTitle(stringResource(R.string.settings_rescue_section)) }
-            item {
-                ListCard(AghCardModifier) {
                     ActionRow(
                         text = stringResource(R.string.act_restore_net),
                         icon = MiuixIcons.Undo,
@@ -138,6 +170,7 @@ fun ToolsScreen(
 
             item { CredentialCard(vm) }
 
+            // ---------------- 应用设置（ZeroUI 原版） ----------------
             item { SectionTitle(stringResource(R.string.settings_app_section)) }
             item {
                 ListCard(AghCardModifier) {
@@ -172,7 +205,7 @@ private fun CredentialCard(vm: AghVm) {
     var port by rememberSaveable { mutableStateOf(Prefs.portOverride.takeIf { it > 0 }?.toString() ?: "") }
 
     Column {
-        SectionTitle(stringResource(R.string.settings_cred_section))
+        SectionTitle(stringResource(R.string.manage_cred))
         Card(modifier = AghCardModifier) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
                 TextField(

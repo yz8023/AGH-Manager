@@ -8,6 +8,47 @@
 - 需要 root，但**只用在两个地方**：读 AGH 端口、执行重启类操作。其余全走 HTTP
 - v2.3 起启动走「快路径」：先用上次记住的端口直接发一个 HTTP，命中就**完全不用拉起 root**
 
+## 信息架构（v2.4 重排：照 AGH 网页端侧边栏）
+
+之前四个标签页是平铺的，AGH 网页端左边那排侧边栏功能大部分没做，做了的也没分组。
+v2.4 按网页端的结构重排：
+
+```
+概览   状态 / 拦截率环形图 / 24h 查询趋势柱图 / 数字格子 / 拦截·查询·客户端横条榜 / 端口告警
+过滤   防护 · 安全 · DNS 黑名单（增删+开关）· DNS 白名单（增删+开关）· 自定义过滤规则 · 拦截服务
+日志   全部 / 已拦截 / 已放行 筛选 → 点某条 → 详情抽屉（完整字段 + 拦截/放行）
+管理   ├ 常规设置   防护 / 查询日志开关 / 清空日志 / 重置统计 / 清缓存 / 更新规则
+       ├ DNS 设置   上游 DNS · Bootstrap · 上游模式 · 拦截模式 · 限速 · 缓存 · EDNS · DNSSEC
+       ├ 客户端     /control/clients 增删
+       ├ DNS 重写   /control/rewrite/list 增删
+       ├ 访问控制   /control/access/list + set
+       ├ 加密设置   /control/tls/status（只读）
+       ├ 运维急救   重启 AGH / 重启代理 / 紧急恢复网络 / 重新应用 iptables / 自检
+       ├ 接口凭据   账号 / 密码 / 端口覆盖
+       └ 应用设置   ZeroUI 原版（主题 / 语言 / 导航栏 / 背景 / 关于 / 许可 / 贡献者）
+```
+
+接口清单是从模块里的 AGH 二进制上 `strings` 出来逐个核对的，只做真实存在的端点。
+
+**这个二进制没有编译**：DHCP 服务端、拦截服务（blocked_services）、安全搜索。
+`/control/dhcp/*` 和 `/control/blocked_services/*` 在二进制里一个字节都搜不到，
+所以 App 里没有这几栏 —— 不是漏做。过滤页的「拦截服务」分组里写明了这一点。
+
+### 一个判断「有没有被拦截」的坑
+
+AGH 的 `reason` 字段里，拦截原因一律以 `Filtered` 开头（`FilteredBlackList` /
+`FilteredSafeBrowsing` / `FilteredParental` / `FilteredInvalid` …），
+放行原因一律以 `NotFiltered` 开头（`NotFilteredNotFound` / `NotFilteredWhiteList` /
+`NotFilteredError` …）。
+
+所以**不能**写 `reason.contains("Filtered")` —— `NotFilteredNotFound` 里就含
+"Filtered"，每一条都会被判成已拦截，日志页一整屏全是「已拦截」。
+正确写法是 `reason.startsWith("Filtered")`（见 `data/Model.kt` 的 `QueryLogEntry.blocked`）。
+
+同样的坑在 `/control/dns_config` 上还有个：它是**全量覆盖**接口，不是打补丁，
+请求里没带的字段会被清成零值。所以 `DnsSettingsPage` 一定是在当前 `DnsInfo` 上
+改一个字段再整体回写。
+
 ## 启动为什么快了（v2.3）
 
 v2.2 及之前，一次 `detect()` 要串行跑：

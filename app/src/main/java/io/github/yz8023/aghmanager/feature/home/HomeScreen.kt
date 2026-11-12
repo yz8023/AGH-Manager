@@ -36,8 +36,12 @@ import io.github.yz8023.aghmanager.core.appViewModel
 import io.github.yz8023.aghmanager.data.AghVm
 import io.github.yz8023.aghmanager.data.AppSettings
 import io.github.yz8023.aghmanager.data.Conn
+import io.github.yz8023.aghmanager.data.StatsInfo
 import io.github.yz8023.aghmanager.feature.agh.AghCardModifier
 import io.github.yz8023.aghmanager.feature.agh.ActionRow
+import io.github.yz8023.aghmanager.feature.agh.ChartLegend
+import io.github.yz8023.aghmanager.feature.agh.QueryBars
+import io.github.yz8023.aghmanager.feature.agh.RatioDonut
 import io.github.yz8023.aghmanager.feature.agh.ConnBanner
 import io.github.yz8023.aghmanager.feature.agh.KeyValueRow
 import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
@@ -111,6 +115,9 @@ fun HomeScreen(
                 item { SectionTitle(stringResource(R.string.home_quick)) }
                 item { QuickActions(vm) }
 
+                item { SectionTitle(stringResource(R.string.home_chart_section)) }
+                item { StatsChartCard(stats) }
+
                 item { SectionTitle(stringResource(R.string.home_stats)) }
                 item {
                     StatGrid(
@@ -134,7 +141,79 @@ fun HomeScreen(
                     )
                 }
 
+                item { SectionTitle(stringResource(R.string.home_top_queried)) }
+                item {
+                    TopList(
+                        title = stringResource(R.string.home_top_queried),
+                        items = stats.topQueriedDomains.take(10),
+                        emptyText = stringResource(R.string.home_no_data),
+                    )
+                }
+
+                if (stats.topClients.isNotEmpty()) {
+                    item { SectionTitle(stringResource(R.string.home_top_clients)) }
+                    item {
+                        TopList(
+                            title = stringResource(R.string.home_top_clients),
+                            items = stats.topClients.take(5),
+                            emptyText = stringResource(R.string.home_no_data),
+                        )
+                    }
+                }
+
                 item { Spacer(Modifier.height(8.dp)) }
+            }
+        }
+    }
+}
+
+/**
+ * 统计图表卡：左边一个拦截率环形图，右边一条查询趋势柱状图。
+ *
+ * 之前这一页只有四个数字格子，看不出「什么时候拦得多、拦的比例有多高」。
+ */
+@Composable
+private fun StatsChartCard(stats: StatsInfo) {
+    Card(modifier = AghCardModifier) {
+        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RatioDonut(
+                    ratio = stats.blockedRatio,
+                    centerText = "${(stats.blockedRatio * 100).toInt()}%",
+                    subText = stringResource(R.string.home_chart_ratio_sub),
+                    size = 110.dp,
+                )
+                Spacer(Modifier.width(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.home_chart_trend),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ZeroTheme.colors.content,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.home_chart_trend_sub),
+                        fontSize = 11.sp,
+                        color = ZeroTheme.colors.contentMuted,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    QueryBars(
+                        total = stats.dnsQueries,
+                        blocked = stats.blockedFiltering,
+                        height = 96.dp,
+                    )
+                    ChartLegend(
+                        listOf(
+                            stringResource(R.string.home_chart_total) to
+                                ZeroTheme.colors.accent.copy(alpha = 0.45f),
+                            stringResource(R.string.stat_blocked) to ZeroTheme.colors.danger,
+                        ),
+                    )
+                }
             }
         }
     }

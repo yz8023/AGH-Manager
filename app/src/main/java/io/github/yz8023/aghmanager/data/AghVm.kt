@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** 连接阶段。UI 靠它决定显示加载、错误页还是正常内容。 */
@@ -158,6 +159,32 @@ class AghVm : ViewModel() {
     /** AGH 进程在不在跑（root 探测才有，快路径下是 false 直到后台补探测）。 */
     private val _aghRunning = MutableStateFlow(false)
     val aghRunning: StateFlow<Boolean> = _aghRunning.asStateFlow()
+
+    // ---- 下面这些是 AGH 网页端侧边栏里那些页面的数据，按需在各自的二级页里加载 ----
+
+    /** GET /control/dns_info —— DNS 设置页 */
+    private val _dnsInfo = MutableStateFlow(DnsInfo())
+    val dnsInfo: StateFlow<DnsInfo> = _dnsInfo.asStateFlow()
+
+    /** GET /control/clients —— 客户端页 */
+    private val _clients = MutableStateFlow<List<ClientItem>>(emptyList())
+    val clients: StateFlow<List<ClientItem>> = _clients.asStateFlow()
+
+    /** GET /control/rewrite/list —— DNS 重写页 */
+    private val _rewrites = MutableStateFlow<List<RewriteItem>>(emptyList())
+    val rewrites: StateFlow<List<RewriteItem>> = _rewrites.asStateFlow()
+
+    /** GET /control/access/list —— 访问控制页 */
+    private val _access = MutableStateFlow(AccessInfo())
+    val access: StateFlow<AccessInfo> = _access.asStateFlow()
+
+    /** GET /control/querylog/config —— 查询日志开关 */
+    private val _logConfig = MutableStateFlow(LogConfig())
+    val logConfig: StateFlow<LogConfig> = _logConfig.asStateFlow()
+
+    /** GET /control/tls/status —— 加密设置页（只读） */
+    private val _tlsSummary = MutableStateFlow<List<Pair<String, String>>>(emptyList())
+    val tlsSummary: StateFlow<List<Pair<String, String>>> = _tlsSummary.asStateFlow()
 
     private var started = false
 
@@ -472,6 +499,45 @@ class AghVm : ViewModel() {
         if (on) "家长控制已开启" else "家长控制已关闭"
     }
 
+    /** 加一条订阅。whitelist=true 加到 DNS 白名单，false 加到 DNS 黑名单。 */
+    fun addFilterUrl(name: String, url: String, whitelist: Boolean) =
+        act(if (whitelist) "添加白名单订阅" else "添加黑名单订阅") {
+            val u = url.trim()
+            if (u.isBlank()) return@act "订阅地址不能为空"
+            if (!u.startsWith("http://") && !u.startsWith("https://")) {
+                return@act "订阅地址要以 http:// 或 https:// 开头"
+            }
+            AghApi.post(
+                "/control/filtering/add_url",
+                JSONObject().put("name", name.trim().ifBlank { u }).put("url", u)
+                    .put("whitelist", whitelist),
+            )
+            reloadFiltersSync()
+            "已添加订阅：$u（规则更新需要几秒）"
+        }
+
+    /** 删一条订阅。 */
+    fun removeFilterUrl(url: String, whitelist: Boolean) =
+        act(if (whitelist) "删除白名单订阅" else "删除黑名单订阅") {
+            AghApi.post(
+                "/control/filtering/remove_url",
+                JSONObject().put("url", url).put("whitelist", whitelist),
+            )
+            reloadFiltersSync()
+            "已删除订阅"
+        }
+
+    private fun reloadFiltersSync() {
+        runCatching {
+            val o = AghApi.obj("/control/filtering/status")
+            val array = o.optJSONArray("filters")
+            _filters.value = (0 until (array?.length() ?: 0)).mapNotNull { i ->
+                array?.optJSONObject(i)?.let { FilterItem.parse(it) }
+            }
+            _userRules.value = o.strList("user_rules")
+        }
+    }
+
     /** 拉订阅列表 + 自定义规则（同一个接口，一次拿全）。 */
     fun loadFilters() {
         viewModelScope.launch { withContext(Dispatchers.IO) { reloadFilters() } }
@@ -554,6 +620,198 @@ class AghVm : ViewModel() {
                 data.optJSONObject(i)?.let { QueryLogEntry.parse(it) }
             }
         }.getOrDefault(emptyList()).let { _queryLog.value = it }
+    }
+
+    // ---------------------------------------------------------------
+    // DNS 设置（/control/dns_info + /control/dns_config）
+    // ---------------------------------------------------------------
+
+    fun loadDnsInfo() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { DnsInfo.parse(AghApi.obj("/control/dns_info")) }
+                    .getOrNull()?.let { _dnsInfo.value = it }
+            }
+        }
+    }
+
+    /**
+     * 保存 DNS 设置。
+     *
+     * ⚠️ /control/dns_config 是**全量覆盖**，不是打补丁：请求里没带的字段会被清成零值。
+     * 所以这里一定是在当前 [DnsInfo] 上改一个字段再整体回写，绝不能只发改动的那一项。
+     */
+    fun saveDnsInfo(next: DnsInfo) = act("保存 DNS 设置") {
+        AghApi.post("/control/dns_config", DnsInfo.bodyOf(next))
+        _dnsInfo.value = next
+        "DNS 设置已保存"
+    }
+
+    /** 用 POST /control/test_upstream_dns 试一批上游能不能通。 */
+    fun testUpstream(list: List<String>) = act("测试上游 DNS") {
+        if (list.isEmpty()) return@act "先填至少一个上游地址"
+        AghApi.postText(
+            "/control/test_upstream_dns",
+            JSONObject().put("upstream_dns", JSONArray(list)).toString(),
+        )
+        _lastLog.value = list.joinToString("\n")
+        "测试已提交，结果会直接显示在下方"
+    }
+
+    // ---------------------------------------------------------------
+    // 客户端（/control/clients）
+    // ---------------------------------------------------------------
+
+    fun loadClients() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val o = AghApi.obj("/control/clients")
+                    o.optJSONArray("clients")?.objects()?.map { ClientItem.parse(it) }.orEmpty()
+                }.getOrDefault(emptyList()).let { _clients.value = it }
+            }
+        }
+    }
+
+    fun addClient(name: String, ids: List<String>) = act("添加客户端") {
+        val n = name.trim()
+        if (n.isBlank() || ids.isEmpty()) return@act "名称和至少一个标识都不能为空"
+        AghApi.post(
+            "/control/clients/add",
+            JSONObject().apply {
+                put("name", n)
+                put("ids", JSONArray(ids))
+                put("use_global_settings", true)
+                put("filtering_enabled", false)
+                put("parental_enabled", false)
+                put("safebrowsing_enabled", false)
+                put("upstreams", JSONArray())
+                put("ignore_querylog", false)
+                put("ignore_statistics", false)
+            },
+        )
+        loadClients()
+        "已添加客户端 $n"
+    }
+
+    fun deleteClient(name: String) = act("删除客户端") {
+        AghApi.post("/control/clients/delete", JSONObject().put("name", name))
+        loadClients()
+        "已删除客户端 $name"
+    }
+
+    // ---------------------------------------------------------------
+    // DNS 重写（/control/rewrite/...）
+    // ---------------------------------------------------------------
+
+    fun loadRewrites() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    AghApi.arr("/control/rewrite/list").objects()
+                        .map { RewriteItem.parse(it) }
+                        .filter { it.domain.isNotBlank() }
+                }.getOrDefault(emptyList()).let { _rewrites.value = it }
+            }
+        }
+    }
+
+    fun addRewrite(domain: String, answer: String) = act("添加 DNS 重写") {
+        val d = domain.trim().lowercase()
+        val a = answer.trim()
+        if (d.isBlank() || a.isBlank()) return@act "域名和应答都要填"
+        AghApi.post("/control/rewrite/add", JSONObject().put("domain", d).put("answer", a))
+        loadRewrites()
+        "已添加 $d → $a"
+    }
+
+    fun deleteRewrite(item: RewriteItem) = act("删除 DNS 重写") {
+        AghApi.post(
+            "/control/rewrite/delete",
+            JSONObject().put("domain", item.domain).put("answer", item.answer),
+        )
+        loadRewrites()
+        "已删除 ${item.domain}"
+    }
+
+    // ---------------------------------------------------------------
+    // 访问控制（/control/access/...）
+    // ---------------------------------------------------------------
+
+    fun loadAccess() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { AccessInfo.parse(AghApi.obj("/control/access/list")) }
+                    .getOrNull()?.let { _access.value = it }
+            }
+        }
+    }
+
+    fun saveAccess(next: AccessInfo) = act("保存访问控制") {
+        AghApi.post("/control/access/set", AccessInfo.bodyOf(next))
+        _access.value = next
+        "访问控制已保存"
+    }
+
+    // ---------------------------------------------------------------
+    // 日志 / 统计开关
+    // ---------------------------------------------------------------
+
+    fun loadLogConfig() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { LogConfig.parse(AghApi.obj("/control/querylog/config")) }
+                    .getOrNull()?.let { _logConfig.value = it }
+            }
+        }
+    }
+
+    fun setLogEnabled(on: Boolean) = act(if (on) "开启查询日志" else "关闭查询日志") {
+        AghApi.postText(
+            "/control/querylog/config/update",
+            JSONObject()
+                .put("enabled", on)
+                .put("interval", _logConfig.value.intervalDays)
+                .put("anonymize_client_ip", _logConfig.value.anonymizeClientIp)
+                .toString(),
+        )
+        _logConfig.value = _logConfig.value.copy(enabled = on)
+        if (on) "查询日志已开启" else "查询日志已关闭（之后不再记录）"
+    }
+
+    fun clearQueryLog() = act("清空查询日志") {
+        AghApi.post("/control/querylog_clear")
+        _queryLog.value = emptyList()
+        "查询日志已清空"
+    }
+
+    // ---------------------------------------------------------------
+    // 加密（TLS）—— 这个模块只编译了 status，没有 configure 的界面，只读展示
+    // ---------------------------------------------------------------
+
+    fun loadTls() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val rows = runCatching {
+                    val o = AghApi.obj("/control/tls/status")
+                    listOf(
+                        "证书链" to o.s("certificate_chain"),
+                        "私钥" to o.s("private_key"),
+                        "端口 HTTPS" to o.i("port_https").toString(),
+                        "端口 DoT" to o.i("port_dns_over_tls").toString(),
+                        "端口 DoQ" to o.i("port_dns_over_quic").toString(),
+                        "强制 HTTPS" to if (o.b("force_https")) "是" else "否",
+                        "启用 DoH" to if (o.b("enabled")) "是" else "否",
+                        "有效期" to o.s("valid_cert").let {
+                            when (it) { "1" -> "证书有效"; "0" -> "证书无效"; else -> it }
+                        },
+                        "剩余天数" to o.i("valid_chain").let { if (it > 0) "$it 天" else "-" },
+                    ).filter { it.second.isNotBlank() && it.second != "0" } +
+                        listOf("原始字段" to o.toString().take(300))
+                }.getOrDefault(listOf("" to "读不到 /control/tls/status"))
+                _tlsSummary.value = rows
+            }
+        }
     }
 
     /** 未覆盖到的接口留了个口子，直接在 UI 里调用。 */

@@ -182,24 +182,11 @@ fun TopList(title: String, items: List<Pair<String, Long>>, emptyText: String, m
             if (items.isEmpty()) {
                 Text(text = emptyText, fontSize = 14.sp, color = ZeroTheme.colors.contentMuted)
             } else {
-                items.forEachIndexed { index, (name, count) ->
-                    if (index > 0) Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = name,
-                            modifier = Modifier.weight(1f),
-                            fontSize = 14.sp,
-                            color = ZeroTheme.colors.content,
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = count.toString(),
-                            fontSize = 14.sp,
-                            color = ZeroTheme.colors.contentMuted,
-                        )
-                    }
-                }
+                // 换成带横条的排行榜：纯数字看不出「谁占大头」，有横条一眼就看出来了。
+                RankBars(
+                    items = items,
+                    barColor = if (title.contains("拦截")) ZeroTheme.colors.danger else ZeroTheme.colors.accent,
+                )
             }
         }
     }

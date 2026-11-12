@@ -13,7 +13,16 @@ import com.zeroui.kit.navigation.PageTransition
 import com.zeroui.kit.navigation.ZeroNavHost
 import com.zeroui.kit.navigation.page
 import com.zeroui.kit.navigation.pushUnique
+import io.github.yz8023.aghmanager.core.appViewModel
+import io.github.yz8023.aghmanager.data.AghVm
+import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
 import io.github.yz8023.aghmanager.feature.main.MainScreen
+import io.github.yz8023.aghmanager.feature.manage.AccessPage
+import io.github.yz8023.aghmanager.feature.manage.ClientsPage
+import io.github.yz8023.aghmanager.feature.manage.DnsSettingsPage
+import io.github.yz8023.aghmanager.feature.manage.GeneralSettingsPage
+import io.github.yz8023.aghmanager.feature.manage.RewritePage
+import io.github.yz8023.aghmanager.feature.manage.TlsPage
 import io.github.yz8023.aghmanager.feature.settings.AboutPage
 import io.github.yz8023.aghmanager.feature.settings.AppSettingsPage
 import io.github.yz8023.aghmanager.feature.settings.ContributorsPage
@@ -55,6 +64,55 @@ private fun AppNavGraph(pageTransition: PageTransition) {
                 isActive = controller.backStack.size == 1,
                 onNavigate = { route -> controller.pushUnique(route) },
             )
+        }
+        // ---- AGH 自己的设置（对应网页端侧边栏），每个一个二级页 ----
+        page<AppRoute.General>(controller) {
+            val vm = appViewModel { AghVm() }
+            val snackbar = remember { SnackbarHostState() }
+            SnackbarBridge(vm, snackbar)
+            SettingsPage(controller, R.string.page_general, snackbar) { padding ->
+                GeneralSettingsPage(vm = vm, pad = padding)
+            }
+        }
+        page<AppRoute.Dns>(controller) {
+            val vm = appViewModel { AghVm() }
+            val snackbar = remember { SnackbarHostState() }
+            SnackbarBridge(vm, snackbar)
+            SettingsPage(controller, R.string.page_dns, snackbar) { padding ->
+                DnsSettingsPage(vm = vm, pad = padding)
+            }
+        }
+        page<AppRoute.Clients>(controller) {
+            val vm = appViewModel { AghVm() }
+            val snackbar = remember { SnackbarHostState() }
+            SnackbarBridge(vm, snackbar)
+            SettingsPage(controller, R.string.page_clients, snackbar) { padding ->
+                ClientsPage(vm = vm, pad = padding)
+            }
+        }
+        page<AppRoute.Rewrite>(controller) {
+            val vm = appViewModel { AghVm() }
+            val snackbar = remember { SnackbarHostState() }
+            SnackbarBridge(vm, snackbar)
+            SettingsPage(controller, R.string.page_rewrite, snackbar) { padding ->
+                RewritePage(vm = vm, pad = padding)
+            }
+        }
+        page<AppRoute.Access>(controller) {
+            val vm = appViewModel { AghVm() }
+            val snackbar = remember { SnackbarHostState() }
+            SnackbarBridge(vm, snackbar)
+            SettingsPage(controller, R.string.page_access, snackbar) { padding ->
+                AccessPage(vm = vm, pad = padding)
+            }
+        }
+        page<AppRoute.Tls>(controller) {
+            val vm = appViewModel { AghVm() }
+            val snackbar = remember { SnackbarHostState() }
+            SnackbarBridge(vm, snackbar)
+            SettingsPage(controller, R.string.page_tls, snackbar) { padding ->
+                TlsPage(vm = vm, pad = padding)
+            }
         }
         page<AppRoute.AppSettings>(controller) {
             SettingsPage(controller, R.string.app_settings) { padding ->

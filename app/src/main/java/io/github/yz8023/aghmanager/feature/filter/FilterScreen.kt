@@ -43,6 +43,7 @@ import io.github.yz8023.aghmanager.R
 import io.github.yz8023.aghmanager.core.appViewModel
 import io.github.yz8023.aghmanager.data.AghVm
 import io.github.yz8023.aghmanager.data.Conn
+import io.github.yz8023.aghmanager.data.FilterItem
 import io.github.yz8023.aghmanager.feature.agh.AghCardModifier
 import io.github.yz8023.aghmanager.feature.agh.ConnBanner
 import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
@@ -50,7 +51,13 @@ import io.github.yz8023.aghmanager.feature.agh.aghContentPadding
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 
-/** 过滤页：防护开关、安全浏览 / 家长控制、订阅列表、自定义规则。 */
+/**
+ * 过滤页。
+ *
+ * 分组完全照 AGH 网页端侧边栏的「Filters」来：
+ *   防护 / 安全 / DNS 黑名单 / DNS 白名单 / 自定义过滤规则 / 拦截服务
+ * 黑名单和白名单其实是同一份订阅列表，按 `whitelist` 字段分成两段展示。
+ */
 @Composable
 fun FilterScreen(bottomPadding: Dp) {
     val vm = appViewModel { AghVm() }
@@ -68,10 +75,14 @@ fun FilterScreen(bottomPadding: Dp) {
     val pullState = rememberPullRefreshState()
     val ready = conn == Conn.OK
     var editorOpen by remember { mutableStateOf(false) }
+    var addFor: Boolean? by remember { mutableStateOf(null) }
 
     LaunchedEffect(Unit) {
         if (filters.isEmpty() && userRules.isEmpty()) vm.loadFilters()
     }
+
+    val blocklists = remember(filters) { filters.filter { !it.whitelist } }
+    val allowlists = remember(filters) { filters.filter { it.whitelist } }
 
     ZeroPageFrame(
         title = stringResource(R.string.tab_filter),
@@ -92,6 +103,7 @@ fun FilterScreen(bottomPadding: Dp) {
                     item { ConnBanner(conn = conn, message = message, onRetry = vm::detect) }
                 }
 
+                // ---------------- 防护 ----------------
                 item { SectionTitle(stringResource(R.string.filter_protection_section)) }
                 item {
                     ListCard(AghCardModifier) {
@@ -105,6 +117,7 @@ fun FilterScreen(bottomPadding: Dp) {
                     }
                 }
 
+                // ---------------- 安全 ----------------
                 item { SectionTitle(stringResource(R.string.filter_safety_section)) }
                 item {
                     ListCard(AghCardModifier) {
@@ -125,29 +138,45 @@ fun FilterScreen(bottomPadding: Dp) {
                     }
                 }
 
-                item { SectionTitle(stringResource(R.string.filter_lists_section)) }
+                // ---------------- DNS 黑名单 ----------------
+                item { SectionTitle(stringResource(R.string.filter_blocklist_section)) }
                 item {
-                    if (filters.isEmpty()) {
-                        Card(modifier = AghCardModifier) {
-                            ListRow(
-                                title = stringResource(R.string.filter_lists_empty),
-                                summary = stringResource(R.string.filter_lists_empty_sub),
-                            )
-                        }
-                    } else {
-                        ListCard(AghCardModifier) {
-                            filters.forEach { filter ->
-                                SwitchPreference(
-                                    title = filter.name.ifBlank { filter.url },
-                                    summary = stringResource(R.string.filter_rules_count, filter.rulesCount),
-                                    checked = filter.enabled,
-                                    onCheckedChange = { vm.setFilterEnabled(filter.url, it) },
-                                )
-                            }
-                        }
-                    }
+                    FilterList(
+                        items = blocklists,
+                        ready = ready,
+                        emptyText = stringResource(R.string.filter_empty_hint),
+                        onToggle = { url, on -> vm.setFilterEnabled(url, on) },
+                        onRemove = { vm.removeFilterUrl(it.url, false) },
+                    )
+                }
+                item {
+                    TextButton(
+                        text = stringResource(R.string.filter_add_url),
+                        onClick = { addFor = false },
+                        modifier = AghCardModifier.fillMaxWidth(),
+                        enabled = ready,
+                    )
                 }
 
+                // ---------------- DNS 白名单 ----------------
+                item { SectionTitle(stringResource(R.string.filter_allowlist_section)) }
+                item {
+                    FilterList(
+                        items = allowlists,
+                        ready = ready,
+                        emptyText = stringResource(R.string.filter_empty_hint),
+                        onToggle = { url, on -> vm.setFilterEnabled(url, on) },
+                        onRemove = { vm.removeFilterUrl(it.url, true) },
+                    )
+                }
+                item {
+                    TextButton(
+                        text = stringResource(R.string.filter_add_url),
+                        onClick = { addFor = true },
+                        modifier = AghCardModifier.fillMaxWidth(),
+                        enabled = ready,
+                    )
+                }
                 item {
                     TextButton(
                         text = stringResource(R.string.act_refresh_filters),
@@ -157,6 +186,7 @@ fun FilterScreen(bottomPadding: Dp) {
                     )
                 }
 
+                // ---------------- 自定义过滤规则 ----------------
                 item { SectionTitle(stringResource(R.string.filter_user_rules_section)) }
                 item {
                     ListCard(AghCardModifier) {
@@ -180,6 +210,19 @@ fun FilterScreen(bottomPadding: Dp) {
                     }
                 }
 
+                // ---------------- 拦截服务 ----------------
+                item { SectionTitle(stringResource(R.string.filter_services_section)) }
+                item {
+                    Card(modifier = AghCardModifier) {
+                        Text(
+                            text = stringResource(R.string.filter_services_note),
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                            fontSize = 13.sp,
+                            color = ZeroTheme.colors.contentMuted,
+                        )
+                    }
+                }
+
                 item {
                     Text(
                         text = stringResource(R.string.filter_note),
@@ -194,7 +237,6 @@ fun FilterScreen(bottomPadding: Dp) {
         }
     }
 
-    // 每次打开都重新从 VM 里取一次，避免用到上次编辑留下的旧文本
     if (editorOpen) {
         RulesEditorSheet(
             initial = userRules.joinToString("\n"),
@@ -205,14 +247,60 @@ fun FilterScreen(bottomPadding: Dp) {
             },
         )
     }
+
+    addFor?.let { whitelist ->
+        AddFilterSheet(
+            whitelist = whitelist,
+            onDismiss = { addFor = null },
+            onConfirm = { name, url ->
+                addFor = null
+                vm.addFilterUrl(name, url, whitelist)
+            },
+        )
+    }
 }
 
-/**
- * 自定义过滤规则编辑器。
- *
- * 用底部抽屉而不是跳页，是为了让「看一眼现有规则 → 改一行 → 保存」在一个屏幕里完成，
- * 也顺带避开了大段文本在页面转场动画里闪烁的问题。
- */
+/** 一组订阅列表：开关 + 长按式删除入口。 */
+@Composable
+private fun FilterList(
+    items: List<FilterItem>,
+    ready: Boolean,
+    emptyText: String,
+    onToggle: (String, Boolean) -> Unit,
+    onRemove: (FilterItem) -> Unit,
+) {
+    if (items.isEmpty()) {
+        Card(modifier = AghCardModifier) {
+            Text(
+                text = emptyText,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                fontSize = 13.sp,
+                color = ZeroTheme.colors.contentMuted,
+            )
+        }
+        return
+    }
+    ListCard(AghCardModifier) {
+        items.forEach { filter ->
+            SwitchPreference(
+                title = filter.name.ifBlank { filter.url },
+                summary = stringResource(R.string.filter_rules_count, filter.rulesCount) +
+                    if (filter.lastUpdated.isBlank()) "" else " · ${filter.lastUpdated.take(10)}",
+                checked = filter.enabled,
+                onCheckedChange = { onToggle(filter.url, it) },
+                enabled = ready,
+            )
+            ListRow(
+                title = stringResource(R.string.filter_remove_url),
+                summary = filter.url,
+                onClick = { onRemove(filter) },
+                enabled = ready,
+            )
+        }
+    }
+}
+
+/** 自定义过滤规则编辑器：底部抽屉，打开时重新从 VM 取一次，避免用到上次的旧文本。 */
 @Composable
 private fun RulesEditorSheet(
     initial: String,
@@ -255,6 +343,67 @@ private fun RulesEditorSheet(
             DialogButtons(
                 confirmText = stringResource(R.string.save),
                 onConfirm = { close { onSave(text.text) } },
+                onCancel = { close { onDismiss() } },
+            )
+        }
+    }
+}
+
+/** 添加订阅（黑名单或白名单）。 */
+@Composable
+private fun AddFilterSheet(
+    whitelist: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (String, String) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    val valid = url.trim().startsWith("http://") || url.trim().startsWith("https://")
+    ManagedBottomSheet(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.filter_add_url_title) +
+            if (whitelist) "（白名单）" else "（黑名单）",
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.filter_url_hint),
+                fontSize = 12.sp,
+                color = ZeroTheme.colors.contentMuted,
+            )
+            Spacer(Modifier.height(12.dp))
+            TextField(
+                value = name,
+                onValueChange = { name = it },
+                label = stringResource(R.string.filter_url_name),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            TextField(
+                value = url,
+                onValueChange = { url = it },
+                label = stringResource(R.string.filter_url_label),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (url.isNotBlank() && !valid) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.filter_url_invalid),
+                    fontSize = 12.sp,
+                    color = ZeroTheme.colors.danger,
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+            DialogButtons(
+                confirmText = stringResource(R.string.save),
+                confirmEnabled = valid,
+                onConfirm = { close { onConfirm(name, url) } },
                 onCancel = { close { onDismiss() } },
             )
         }
