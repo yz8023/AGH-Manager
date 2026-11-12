@@ -1,0 +1,95 @@
+package io.github.yz8023.aghmanager.data
+
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** AGH 返回了非 2xx。code=404 通常说明这个版本没有该功能。 */
+class ApiException(val code: Int, msg: String) : Exception(msg)
+
+/**
+ * 直接对着本机 AGH 的 REST 接口发请求。
+ *
+ * 鉴权用 HTTP Basic（账号密码默认 root/root，可在「系统」页改）。
+ * 端口不写死：启动时用 root 读 AdGuardHome.yaml 里的 http.address 拿到，
+ * 因为模块每次开机都会换一个随机端口。
+ */
+object AghApi {
+
+    @Volatile var host: String = "127.0.0.1"
+    @Volatile var port: Int = 0
+    @Volatile var user: String = "root"
+    @Volatile var pass: String = "root"
+
+    fun endpoint(): String = "http://$host:$port"
+
+    private fun authHeader(): String =
+        "Basic " + Base64.encodeToString(
+            "$user:$pass".toByteArray(Charsets.UTF_8),
+            Base64.NO_WRAP,
+        )
+
+    private fun call(path: String, method: String, body: String?): String {
+        if (port <= 0) throw IllegalStateException("还不知道 AGH 的端口")
+        val conn = (URL(endpoint() + path).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 5_000
+            readTimeout = 20_000
+            requestMethod = method
+            setRequestProperty("Authorization", authHeader())
+            setRequestProperty("Accept", "application/json")
+            if (body != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw ApiException(code, text.take(300))
+            text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun get(path: String): String = call(path, "GET", null)
+
+    fun post(path: String, body: JSONObject = JSONObject()): String =
+        call(path, "POST", body.toString())
+
+    fun postText(path: String, body: String): String = call(path, "POST", body)
+
+    fun obj(path: String): JSONObject = JSONObject(get(path))
+
+    fun arr(path: String): JSONArray = JSONArray(get(path))
+}
+
+// ---------- org.json 的安全取值 ----------
+// 这个 AGH 是改版魔改的，字段跟上游不一定完全一致，全部走 opt* 兜底，
+// 少一个字段不至于让整个页面崩掉。
+
+internal fun JSONObject.s(key: String, fallback: String = ""): String =
+    if (isNull(key)) fallback else optString(key, fallback).let { if (it == "null") fallback else it }
+
+internal fun JSONObject.l(key: String, fallback: Long = 0L): Long = optLong(key, fallback)
+
+internal fun JSONObject.i(key: String, fallback: Int = 0): Int = optInt(key, fallback)
+
+internal fun JSONObject.b(key: String, fallback: Boolean = false): Boolean = optBoolean(key, fallback)
+
+internal fun JSONObject.d(key: String, fallback: Double = 0.0): Double = optDouble(key, fallback)
+
+internal fun JSONObject.strList(key: String): List<String> {
+    val a = optJSONArray(key) ?: return emptyList()
+    return (0 until a.length()).mapNotNull { i -> a.optString(i).takeIf { it.isNotBlank() } }
+}
+
+internal fun JSONArray.strList(): List<String> =
+    (0 until length()).mapNotNull { i -> optString(i).takeIf { it.isNotBlank() } }
+
+internal fun JSONArray.objects(): List<JSONObject> =
+    (0 until length()).mapNotNull { optJSONObject(it) }

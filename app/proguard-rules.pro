@@ -1,0 +1,2 @@
+-keepclassmembers class io.github.yz8023.aghmanager.data.** { <fields>; }
+-keep class org.json.** { *; }
