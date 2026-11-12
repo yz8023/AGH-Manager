@@ -1,5 +1,13 @@
 package io.github.yz8023.aghmanager.feature.home
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -7,13 +15,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -40,15 +52,20 @@ import io.github.yz8023.aghmanager.data.StatsInfo
 import io.github.yz8023.aghmanager.feature.agh.AghCardModifier
 import io.github.yz8023.aghmanager.feature.agh.ActionRow
 import io.github.yz8023.aghmanager.feature.agh.ChartLegend
+import io.github.yz8023.aghmanager.feature.agh.ConnBanner
+import io.github.yz8023.aghmanager.feature.agh.CountUpText
+import io.github.yz8023.aghmanager.feature.agh.KeyValueRow
 import io.github.yz8023.aghmanager.feature.agh.QueryBars
 import io.github.yz8023.aghmanager.feature.agh.RatioDonut
-import io.github.yz8023.aghmanager.feature.agh.ConnBanner
-import io.github.yz8023.aghmanager.feature.agh.KeyValueRow
+import io.github.yz8023.aghmanager.feature.agh.SkeletonBar
+import io.github.yz8023.aghmanager.feature.agh.shimmer
 import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
+import io.github.yz8023.aghmanager.feature.agh.Sparkline
 import io.github.yz8023.aghmanager.feature.agh.StatGrid
 import io.github.yz8023.aghmanager.feature.agh.TopList
 import io.github.yz8023.aghmanager.feature.agh.aghContentPadding
 import io.github.yz8023.aghmanager.feature.agh.connLabel
+import io.github.yz8023.aghmanager.feature.agh.itemEntrance
 import io.github.yz8023.aghmanager.navigation.AppRoute
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
@@ -59,7 +76,7 @@ import top.yukonga.miuix.kmp.icon.extended.Reset
 import top.yukonga.miuix.kmp.icon.extended.Settings
 import top.yukonga.miuix.kmp.icon.extended.Undo
 
-/** 概览页：运行状态、快捷操作、统计。 */
+/** 概览页：状态卡、统计图表、排行、端口告警、快捷操作。 */
 @Composable
 fun HomeScreen(
     bottomPadding: Dp,
@@ -77,6 +94,9 @@ fun HomeScreen(
     val snackbar = remember { SnackbarHostState() }
     SnackbarBridge(vm, snackbar)
     val pullState = rememberPullRefreshState()
+    val ok = conn == Conn.OK
+    // 首屏还没拿到统计时用骨架屏，比一个干转圈更能说明「这里马上有内容」
+    val loading = remember(conn, stats) { conn == Conn.DETECTING || (ok && stats.numDnsQueries == 0L && stats.dnsQueries.isEmpty()) }
 
     ZeroPageFrame(
         title = stringResource(R.string.tab_home),
@@ -102,42 +122,75 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = aghContentPadding(padding),
             ) {
-                item { StatusCard(vm, conn, status.version, status.dnsAddress, status.dnsPort) }
-
-                if (conn.failed) {
-                    item { ConnBanner(conn = conn, message = message, onRetry = vm::detect) }
+                item {
+                    HeroStatusCard(
+                        conn = conn,
+                        version = status.version,
+                        dnsAddress = status.dnsAddress,
+                        dnsPort = status.dnsPort,
+                        stats = stats,
+                        onRefresh = vm::detect,
+                        modifier = Modifier.itemEntrance(0),
+                    )
                 }
 
-                if (dnsPort > 0 && hijackPort > 0 && dnsPort != hijackPort) {
-                    item { PortMismatchCard(dnsPort = dnsPort, hijackPort = hijackPort, vm = vm) }
+                item {
+                    AnimatedVisibility(
+                        visible = conn.failed,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        ConnBanner(conn = conn, message = message, onRetry = vm::detect)
+                    }
                 }
 
-                item { SectionTitle(stringResource(R.string.home_quick)) }
-                item { QuickActions(vm) }
+                item {
+                    AnimatedVisibility(
+                        visible = dnsPort > 0 && hijackPort > 0 && dnsPort != hijackPort,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        PortMismatchCard(dnsPort = dnsPort, hijackPort = hijackPort, vm = vm)
+                    }
+                }
 
-                item { SectionTitle(stringResource(R.string.home_chart_section)) }
-                item { StatsChartCard(stats) }
+                item {
+                    SectionTitle(stringResource(R.string.home_chart_section))
+                }
+                item {
+                    if (loading) {
+                        ChartSkeleton()
+                    } else {
+                        StatsChartCard(stats, modifier = Modifier.itemEntrance(1))
+                    }
+                }
 
                 item { SectionTitle(stringResource(R.string.home_stats)) }
                 item {
-                    StatGrid(
-                        entries = listOf(
-                            stringResource(R.string.stat_queries) to stats.numDnsQueries.toString(),
-                            stringResource(R.string.stat_blocked) to stats.numBlockedFiltering.toString(),
-                            stringResource(R.string.stat_ratio) to "${(stats.blockedRatio * 100).toInt()}%",
-                            stringResource(R.string.stat_avg) to
-                                "${"%.2f".format(stats.avgProcessingTime)} ${stats.timeUnits}",
-                        ),
-                        modifier = AghCardModifier,
-                    )
+                    if (loading) {
+                        StatGrid(
+                            entries = listOf(
+                                stringResource(R.string.stat_queries) to "—",
+                                stringResource(R.string.stat_blocked) to "—",
+                                stringResource(R.string.stat_ratio) to "—",
+                                stringResource(R.string.stat_avg) to "—",
+                            ),
+                            modifier = AghCardModifier,
+                        )
+                    } else {
+                        StatsGrid(stats, modifier = Modifier.itemEntrance(2))
+                    }
                 }
+
+                item { SectionTitle(stringResource(R.string.home_quick)) }
+                item { QuickActions(vm, modifier = Modifier.itemEntrance(3)) }
 
                 item { SectionTitle(stringResource(R.string.home_top_blocked)) }
                 item {
                     TopList(
                         title = stringResource(R.string.home_top_blocked),
                         items = stats.topBlockedDomains.take(10),
-                        emptyText = stringResource(R.string.home_no_data),
+                        emptyText = if (loading) "正在统计…" else stringResource(R.string.home_no_data),
                     )
                 }
 
@@ -146,7 +199,7 @@ fun HomeScreen(
                     TopList(
                         title = stringResource(R.string.home_top_queried),
                         items = stats.topQueriedDomains.take(10),
-                        emptyText = stringResource(R.string.home_no_data),
+                        emptyText = if (loading) "正在统计…" else stringResource(R.string.home_no_data),
                     )
                 }
 
@@ -168,13 +221,95 @@ fun HomeScreen(
 }
 
 /**
- * 统计图表卡：左边一个拦截率环形图，右边一条查询趋势柱状图。
+ * 顶部大卡：渐变底 + 状态 + 迷你趋势线。
  *
- * 之前这一页只有四个数字格子，看不出「什么时候拦得多、拦的比例有多高」。
+ * 之前是一个白卡片加两行字，信息密度和「主屏」的身份都不够。
+ * 渐变只用主题色，深色模式 / Material 皮肤下都跟主题走。
  */
 @Composable
-private fun StatsChartCard(stats: StatsInfo) {
-    Card(modifier = AghCardModifier) {
+private fun HeroStatusCard(
+    conn: Conn,
+    version: String,
+    dnsAddress: String,
+    dnsPort: Int,
+    stats: StatsInfo,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ok = conn == Conn.OK
+    val tint = if (ok) ZeroTheme.colors.success else ZeroTheme.colors.danger
+    Card(modifier = modifier.then(AghCardModifier)) {
+        Box {
+            // 一层很淡的主题色渐变，让状态卡从一堆白卡片里跳出来
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                tint.copy(alpha = 0.14f),
+                                tint.copy(alpha = 0.03f),
+                                ZeroTheme.colors.card.copy(alpha = 0f),
+                            ),
+                        ),
+                    ),
+            )
+            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(
+                                if (ok) R.string.home_running else R.string.home_not_running,
+                            ),
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tint,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (ok) {
+                                stringResource(R.string.home_version_value, version)
+                            } else {
+                                connLabel(conn)
+                            },
+                            fontSize = 13.sp,
+                            color = ZeroTheme.colors.contentMuted,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    IconButton(onClick = onRefresh) {
+                        Icon(
+                            imageVector = MiuixIcons.Refresh,
+                            contentDescription = stringResource(R.string.act_refresh),
+                            tint = ZeroTheme.colors.accent,
+                        )
+                    }
+                }
+
+                if (ok) {
+                    Spacer(Modifier.height(12.dp))
+                    KeyValueRow(
+                        label = stringResource(R.string.home_listen),
+                        value = if (dnsPort > 0) "$dnsAddress:$dnsPort" else dnsAddress,
+                    )
+                    if (stats.dnsQueries.size >= 2) {
+                        Spacer(Modifier.height(6.dp))
+                        Sparkline(
+                            values = stats.dnsQueries,
+                            color = ZeroTheme.colors.accent,
+                            height = 36.dp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 统计图表卡：拦截率环形图 + 查询趋势柱状图。 */
+@Composable
+private fun StatsChartCard(stats: StatsInfo, modifier: Modifier = Modifier) {
+    Card(modifier = modifier.then(AghCardModifier)) {
         Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -219,52 +354,106 @@ private fun StatsChartCard(stats: StatsInfo) {
     }
 }
 
-/** 顶部的大状态卡。 */
+/** 四个统计格，数字带滚动动画。 */
 @Composable
-private fun StatusCard(
-    vm: AghVm,
-    conn: Conn,
-    version: String,
-    dnsAddress: String,
-    dnsPort: Int,
-) {
-    val ok = conn == Conn.OK
+private fun StatsGrid(stats: StatsInfo, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        listOf(
+            stringResource(R.string.stat_queries) to stats.numDnsQueries,
+            stringResource(R.string.stat_blocked) to stats.numBlockedFiltering,
+        ).chunked(2).forEachIndexed { rowIndex, row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                row.forEachIndexed { colIndex, (label, value) ->
+                    Card(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                        ) {
+                            CountUpText(
+                                value = value,
+                                fontSize = 24.sp,
+                                compact = true,
+                                color = ZeroTheme.colors.content,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = label,
+                                fontSize = 13.sp,
+                                color = ZeroTheme.colors.contentMuted,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+            if (rowIndex == 0) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Card(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                        ) {
+                            Text(
+                                text = "${(stats.blockedRatio * 100).toInt()}%",
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ZeroTheme.colors.content,
+                                maxLines = 1,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.stat_ratio),
+                                fontSize = 13.sp,
+                                color = ZeroTheme.colors.contentMuted,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Card(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                        ) {
+                            Text(
+                                text = "${"%.2f".format(stats.avgProcessingTime)} ${stats.timeUnits}",
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ZeroTheme.colors.content,
+                                maxLines = 1,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.stat_avg),
+                                fontSize = 13.sp,
+                                color = ZeroTheme.colors.contentMuted,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 数据还没到时的图表骨架屏。 */
+@Composable
+private fun ChartSkeleton() {
     Card(modifier = AghCardModifier) {
         Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                SkeletonBlock(Modifier.weight(0.34f).height(96.dp))
+                Spacer(Modifier.width(18.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(if (ok) R.string.home_running else R.string.home_not_running),
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (ok) ZeroTheme.colors.success else ZeroTheme.colors.danger,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = if (ok) {
-                            stringResource(R.string.home_version_value, version)
-                        } else {
-                            connLabel(conn)
-                        },
-                        fontSize = 13.sp,
-                        color = ZeroTheme.colors.contentMuted,
-                    )
+                    SkeletonBar(widthFraction = 0.6f, height = 12.dp)
+                    Spacer(Modifier.height(10.dp))
+                    SkeletonBar(widthFraction = 1f, height = 96.dp)
+                    Spacer(Modifier.height(12.dp))
+                    SkeletonBar(widthFraction = 0.45f, height = 10.dp)
                 }
-                Spacer(Modifier.width(12.dp))
-                IconButton(onClick = vm::detect) {
-                    Icon(
-                        imageVector = MiuixIcons.Refresh,
-                        contentDescription = stringResource(R.string.act_refresh),
-                        tint = ZeroTheme.colors.accent,
-                    )
-                }
-            }
-            if (ok) {
-                Spacer(Modifier.height(14.dp))
-                KeyValueRow(
-                    label = stringResource(R.string.home_listen),
-                    value = if (dnsPort > 0) "$dnsAddress:$dnsPort" else dnsAddress,
-                )
             }
         }
     }
@@ -299,8 +488,8 @@ private fun PortMismatchCard(dnsPort: Int, hijackPort: Int, vm: AghVm) {
 
 /** 概览页的快捷操作。 */
 @Composable
-private fun QuickActions(vm: AghVm) {
-    ListCard(AghCardModifier) {
+private fun QuickActions(vm: AghVm, modifier: Modifier = Modifier) {
+    ListCard(modifier.then(AghCardModifier)) {
         ActionRow(
             text = stringResource(R.string.act_restart),
             icon = MiuixIcons.Reset,
@@ -345,3 +534,14 @@ private fun AppSettings.homeLayout(): HomeLayout {
 
 /** Visible home cards in their current order. */
 internal fun AppSettings.visibleHomeCards(): List<HomeCard> = homeLayout().visible
+
+/** 骨架屏里的一个整块占位（图表左边那个环形图的位置）。 */
+@Composable
+private fun SkeletonBlock(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(52.dp))
+            .background(ZeroTheme.colors.contentMuted.copy(alpha = 0.12f))
+            .shimmer(),
+    )
+}

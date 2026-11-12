@@ -294,3 +294,6 @@ data class AccessInfo(
         }
     }
 }
+
+/** 查询日志里对某个域名能做的三种操作。 */
+enum class DomainAction { BLOCK, UNBLOCK, ALLOW }

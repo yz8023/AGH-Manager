@@ -14,7 +14,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -125,6 +128,9 @@ class AghVm : ViewModel() {
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    /** 正在执行的操作数。`busy` 由它驱动，避免并发时互相把标志清掉。 */
+    private val _acting = java.util.concurrent.atomic.AtomicInteger(0)
 
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast.asStateFlow()
@@ -401,26 +407,50 @@ class AghVm : ViewModel() {
             .getOrNull()?.let { _stats.value = it }
     }
 
-    /** 会改配置的请求统一走这里：后台执行 + 出错弹提示。 */
-    fun act(name: String, reloadAfter: Boolean = false, block: suspend () -> String) {
+    /**
+     * 会改配置的请求统一走这里：后台执行 + 出错弹提示。
+     *
+     * 三个改动都是为了不再「点一下就卡死」：
+     *
+     *  1. **并发计数**：`busy` 用计数器驱动而不是布尔。之前两个操作叠在一起时，
+     *     先结束的那个把 `busy` 置回 false、后一个还在跑，或者反过来有路径忘了复位，
+     *     转圈就停不下来、按钮一直灰着 —— 用户看到的就是「卡死，没法操作」。
+     *  2. **硬超时**：[timeoutMs] 到了就返回一条超时提示。AGH 有些接口
+     *     （更新规则、加订阅）会同步下载，没有超时的话一个卡住的请求能把
+     *     整个 App 拖成无响应。
+     *  3. **finally 复位**：不管成功、失败还是被取消，计数一定减回去。
+     */
+    fun act(
+        name: String,
+        reloadAfter: Boolean = false,
+        timeoutMs: Long = 15_000,
+        block: suspend () -> String,
+    ) {
         viewModelScope.launch {
+            _acting.incrementAndGet()
             _busy.value = true
             _message.value = "正在执行：$name"
-            val result = withContext(Dispatchers.IO) {
-                try {
-                    block()
-                } catch (e: Exception) {
-                    when (e) {
-                        is ApiException -> if (e.code == 404) {
-                            "这个版本的 AGH 没有该功能（HTTP 404）"
-                        } else {
-                            "HTTP ${e.code}"
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    try {
+                        withTimeout(timeoutMs) { block() }
+                    } catch (e: TimeoutCancellationException) {
+                        "等 AGH 响应超时（${timeoutMs / 1000} 秒）。它多半还在后台忙，\n" +
+                            "稍等几秒下拉刷新看看，别急着重复点。"
+                    } catch (e: Exception) {
+                        when (e) {
+                            is ApiException -> if (e.code == 404) {
+                                "这个版本的 AGH 没有该功能（HTTP 404）"
+                            } else {
+                                "HTTP ${e.code}"
+                            }
+                            else -> "失败：${e.message?.take(200)}"
                         }
-                        else -> "失败：${e.message?.take(200)}"
                     }
                 }
+            } finally {
+                if (_acting.decrementAndGet() == 0) _busy.value = false
             }
-            _busy.value = false
             _message.value = result
             _toast.value = result
             if (reloadAfter) {
@@ -430,9 +460,57 @@ class AghVm : ViewModel() {
         }
     }
 
+    /**
+     * 给「AGH 会长时间阻塞」的接口用的发射后不管版。
+     *
+     * `/control/filtering/refresh` 要同步下载并重建所有订阅的规则，
+     * 几十秒才返回是常态。之前老老实实等它返回，于是点一下「更新过滤规则」
+     * 整个页面就废了二十秒 —— 用户报的「一点就卡死」就是这个。
+     * 现在只给 [budgetMs] 让它起步，超了就直接告诉用户「已经在后台跑了」，
+     * 剩下的等待丢给后面的协程，UI 立刻恢复可操作。
+     */
+    fun actDetached(name: String, budgetMs: Long = 3_000, block: suspend () -> String) {
+        viewModelScope.launch {
+            _acting.incrementAndGet()
+            _busy.value = true
+            _message.value = "正在执行：$name"
+            val started = System.currentTimeMillis()
+            try {
+                val quick = withContext(Dispatchers.IO) {
+                    try {
+                        withTimeoutOrNull(budgetMs) { block() }
+                    } catch (e: Exception) {
+                        errMessageOf(e)
+                    }
+                }
+                val msg = quick ?: "$name 已在后台运行，AGH 那边要处理一会儿。\n" +
+                    "不用一直盯着，过几秒下拉刷新看结果就行。"
+                _message.value = msg
+                _toast.value = msg
+            } finally {
+                if (_acting.decrementAndGet() == 0) _busy.value = false
+            }
+            // 后台把剩下的活干完；成功与否只刷新数据，不再弹提示打扰用户
+            val slow = withContext(Dispatchers.IO) {
+                System.currentTimeMillis() - started >= budgetMs &&
+                    runCatching { withTimeout(120_000) { block() } }.isSuccess
+            }
+            if (slow) {
+                delay(600)
+                loadFilters()
+            }
+        }
+    }
+
     fun restartAgh() = act("重启 AGH", reloadAfter = true) { Shell.restartAgh(_aghRunning.value) }
     fun restartBox() = act("重启代理") { Shell.restartBox() }
-    fun refreshFilters() = act("更新过滤规则") { Shell.refreshFilters() }
+    /**
+     * 更新过滤规则。
+     *
+     * 走 [actDetached]：这个接口 AGH 要同步下载并重建所有订阅的规则，几十秒才返回。
+     * 老老实实等的话点一下整页就废了 —— 用户报的「一点就卡死」就是它。
+     */
+    fun refreshFilters() = actDetached("更新过滤规则") { Shell.refreshFilters() }
     fun clearCache() = act("清空 DNS 缓存") {
         AghApi.post("/control/cache_clear"); "已清空 DNS 缓存"
     }
@@ -566,31 +644,58 @@ class AghVm : ViewModel() {
     }
 
     /**
-     * 从查询日志里一键拦截 / 放行一个域名。
+     * 从查询日志里操作某个域名。三种语义，改的都是自定义过滤规则：
      *
-     * AGH 没有「按域名拉黑」的单独接口，标准做法就是往自定义规则里写一条：
-     *   `||example.com^`    拦截（含所有子域名）
-     *   `@@||example.com^`  放行（白名单，优先级高于拦截规则）
-     * 切方向时先把相反的那条删掉，否则两条规则互相打架，表现是「点了没反应」。
+     * | 操作 | 实际动作 |
+     * |---|---|
+     * | [DomainAction.BLOCK] 拦截 | 去掉 `@@||d^`，加上 `||d^` |
+     * | [DomainAction.UNBLOCK] 撤销拦截 | **只**去掉 `||d^`，不加白名单 |
+     * | [DomainAction.ALLOW] 加入白名单 | 去掉 `||d^`，再加上 `@@||d^`（先撤销，再放行） |
+     *
+     * 「撤销拦截」和「加入白名单」的区别是关键：前者只是不再拦它，域名该怎么解析
+     * 还怎么解析；后者是显式放行，优先级高于其它黑名单规则。
+     * 切方向时一定先把相反的那条删掉，否则两条规则互相打架，表现是「点了没反应」。
      */
-    fun blockDomain(domain: String, block: Boolean) =
-        act(if (block) "拦截 $domain" else "放行 $domain") {
-            val d = domain.trim().trimEnd('.').lowercase()
-            if (d.isBlank()) return@act "域名是空的，没法加规则"
-            val want = if (block) "||$d^" else "@@||$d^"
-            val drop = if (block) "@@||$d^" else "||$d^"
-            val current = fetchUserRules()
-            if (current.any { it.trim() == want }) {
-                return@act if (block) "$d 已经在拦截列表里了" else "$d 已经在放行列表里了"
+    fun domainAction(domain: String, action: DomainAction) = act(
+        when (action) {
+            DomainAction.BLOCK -> "拦截 $domain"
+            DomainAction.UNBLOCK -> "撤销拦截 $domain"
+            DomainAction.ALLOW -> "把 $domain 加入白名单"
+        },
+    ) {
+        val d = domain.trim().trimEnd('.').lowercase()
+        if (d.isBlank()) return@act "域名是空的，没法加规则"
+        val blockRule = "||$d^"
+        val allowRule = "@@||$d^"
+        val current = fetchUserRules().map { it.trim() }
+        val hasBlock = current.any { it == blockRule }
+        val hasAllow = current.any { it == allowRule }
+
+        val next = when (action) {
+            DomainAction.BLOCK -> {
+                if (hasBlock && !hasAllow) return@act "$d 已经在拦截列表里了"
+                current.filter { it != allowRule } + blockRule
             }
-            val next = current.filter { it.trim() != drop } + want
-            AghApi.postText(
-                "/control/filtering/set_rules",
-                JSONObject().put("rules", next.joinToString("\n")).toString(),
-            )
-            _userRules.value = next
-            if (block) "已拦截 $d\n规则 ||$d^" else "已放行 $d\n规则 @@||$d^"
+            DomainAction.UNBLOCK -> {
+                if (!hasBlock) return@act "$d 本来就没有被手动拦截，不用撤销"
+                current.filter { it != blockRule }
+            }
+            DomainAction.ALLOW -> {
+                if (hasAllow && !hasBlock) return@act "$d 已经在白名单里了"
+                current.filter { it != blockRule } + allowRule
+            }
         }
+        AghApi.postText(
+            "/control/filtering/set_rules",
+            JSONObject().put("rules", next.joinToString("\n")).toString(),
+        )
+        _userRules.value = next
+        when (action) {
+            DomainAction.BLOCK -> "已拦截 $d"
+            DomainAction.UNBLOCK -> "已撤销对 $d 的拦截"
+            DomainAction.ALLOW -> "已撤销拦截，并把 $d 加入白名单"
+        }
+    }
 
     /** 改之前先重读一次自定义规则，避免覆盖掉网页端那边刚加的规则。 */
     private fun fetchUserRules(): List<String> =
@@ -598,14 +703,16 @@ class AghVm : ViewModel() {
             .getOrElse { _userRules.value }
 
     /** 启用 / 停用一条订阅。 */
-    fun setFilterEnabled(url: String, on: Boolean) = act(if (on) "启用订阅" else "停用订阅") {
-        AghApi.post(
-            "/control/filtering/set_url",
-            JSONObject().put("url", url).put("enabled", on),
-        )
-        loadFilters()
-        if (on) "订阅已启用" else "订阅已停用"
-    }
+    /** 启用 / 停用订阅。AGH 会同步重建规则引擎，订阅多时也慢，给 20 秒上限。 */
+    fun setFilterEnabled(url: String, on: Boolean) =
+        act(if (on) "启用订阅" else "停用订阅", timeoutMs = 20_000) {
+            AghApi.post(
+                "/control/filtering/set_url",
+                JSONObject().put("url", url).put("enabled", on),
+            )
+            loadFilters()
+            if (on) "订阅已启用" else "订阅已停用"
+        }
 
     /** 拉查询日志，limit 是条数。 */
     fun loadQueryLog(limit: Int = 60) {

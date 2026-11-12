@@ -1,6 +1,7 @@
 package io.github.yz8023.aghmanager.feature.logs
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,16 +12,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -38,16 +45,19 @@ import com.zeroui.kit.components.TabRow
 import com.zeroui.kit.components.Text
 import com.zeroui.kit.components.TextButton
 import com.zeroui.kit.components.ZeroPageFrame
+import com.zeroui.kit.components.ButtonVariant
 import com.zeroui.kit.components.rememberPullRefreshState
 import com.zeroui.kit.theme.ZeroTheme
 import io.github.yz8023.aghmanager.R
 import io.github.yz8023.aghmanager.core.appViewModel
 import io.github.yz8023.aghmanager.data.AghVm
 import io.github.yz8023.aghmanager.data.Conn
+import io.github.yz8023.aghmanager.data.DomainAction
 import io.github.yz8023.aghmanager.data.QueryLogEntry
 import io.github.yz8023.aghmanager.feature.agh.AghCardModifier
 import io.github.yz8023.aghmanager.feature.agh.ConnBanner
 import io.github.yz8023.aghmanager.feature.agh.KeyValueRow
+import io.github.yz8023.aghmanager.feature.agh.itemEntrance
 import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
 import io.github.yz8023.aghmanager.feature.agh.aghContentPadding
 import top.yukonga.miuix.kmp.basic.SnackbarHost
@@ -61,6 +71,7 @@ fun LogsScreen(bottomPadding: Dp) {
     val busy by vm.busy.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val queryLog by vm.queryLog.collectAsStateWithLifecycle()
+    val userRules by vm.userRules.collectAsStateWithLifecycle()
     val lastLog by vm.lastLog.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
@@ -159,7 +170,9 @@ fun LogsScreen(bottomPadding: Dp) {
                             QueryLogCard(
                                 entry = entry,
                                 onClick = { detail = entry },
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .itemEntrance(shown.indexOf(entry)),
                             )
                         }
                     }
@@ -216,10 +229,14 @@ fun LogsScreen(bottomPadding: Dp) {
     detail?.let { entry ->
         QueryLogDetailSheet(
             entry = entry,
+            whitelisted = userRules.any { it.trim() == "@@||${entry.domain.trimEnd('.').lowercase()}^" },
+            blockedByRule = userRules.any { it.trim() == "||${entry.domain.trimEnd('.').lowercase()}^" },
             enabled = ready,
             onDismiss = { detail = null },
-            onBlock = { vm.blockDomain(entry.domain, true); detail = null },
-            onAllow = { vm.blockDomain(entry.domain, false); detail = null },
+            onAction = { action ->
+                detail = null
+                vm.domainAction(entry.domain, action)
+            },
         )
     }
 }
@@ -300,20 +317,24 @@ private fun QueryLogCard(
 }
 
 /**
- * 一条日志的详情抽屉。
+ * 一条日志的详情抽屉（二层菜单）。
  *
- * 用户的原话是「不要将旁边的什么取消拦截直接标出来，改成二层菜单」——
- * 所以列表上干干净净，拦截 / 放行这两个操作收在这里，顺带把完整字段都列出来。
+ * 列表上不放任何按钮，点整条才展开这里；操作按当前状态给：
+ *
+ *  - **已经被拦截** → 「撤销拦截」（只删 `||d^`）和「加入白名单」（删 `||d^` + 加 `@@||d^`）
+ *  - **没有拦截**   → 「拦截」（加 `||d^`）；如果它本来就在白名单里，再给一个「移出白名单」
  */
 @Composable
 private fun QueryLogDetailSheet(
     entry: QueryLogEntry,
+    whitelisted: Boolean,
+    blockedByRule: Boolean,
     enabled: Boolean,
     onDismiss: () -> Unit,
-    onBlock: () -> Unit,
-    onAllow: () -> Unit,
+    onAction: (DomainAction) -> Unit,
 ) {
     val blocked = entry.blocked
+    val d = entry.domain.trimEnd('.').lowercase()
     ManagedBottomSheet(
         onDismiss = onDismiss,
         title = entry.domain.ifBlank { stringResource(R.string.logs_detail_title) },
@@ -321,25 +342,21 @@ private fun QueryLogDetailSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = if (blocked) {
-                        stringResource(R.string.logs_blocked)
-                    } else {
-                        stringResource(R.string.logs_allowed)
-                    },
-                    fontSize = 13.sp,
-                    color = if (blocked) ZeroTheme.colors.danger else ZeroTheme.colors.success,
-                )
+                StatusPill(blocked = blocked)
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    text = entry.qType,
-                    fontSize = 12.sp,
-                    color = ZeroTheme.colors.contentMuted,
-                )
+                Text(text = entry.qType, fontSize = 12.sp, color = ZeroTheme.colors.contentMuted)
+                if (whitelisted) {
+                    Spacer(Modifier.width(8.dp))
+                    StatusPill(text = "白名单", color = ZeroTheme.colors.accent)
+                } else if (blockedByRule) {
+                    Spacer(Modifier.width(8.dp))
+                    StatusPill(text = "自定义拦截", color = ZeroTheme.colors.danger)
+                }
             }
             Spacer(Modifier.height(10.dp))
             ListCard(Modifier.fillMaxWidth()) {
@@ -370,16 +387,80 @@ private fun QueryLogDetailSheet(
                 color = ZeroTheme.colors.content,
             )
             Spacer(Modifier.height(8.dp))
-            DialogButtons(
-                confirmText = stringResource(
-                    if (blocked) R.string.logs_unblock else R.string.logs_block,
-                ),
-                confirmEnabled = enabled && entry.domain.isNotBlank(),
-                cancelText = stringResource(R.string.cancel),
-                onConfirm = { close { if (blocked) onAllow() else onBlock() } },
-                onCancel = { close { onDismiss() } },
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (blocked) {
+                    // 已被拦截：给「撤销拦截」和「加入白名单」两个选择
+                    TextButton(
+                        text = stringResource(R.string.logs_action_unblock),
+                        onClick = { close { onAction(DomainAction.UNBLOCK) } },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = enabled && d.isNotBlank(),
+                    )
+                    TextButton(
+                        text = stringResource(R.string.logs_action_allowlist),
+                        onClick = { close { onAction(DomainAction.ALLOW) } },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = enabled && d.isNotBlank(),
+                        variant = ButtonVariant.Primary,
+                    )
+                } else {
+                    TextButton(
+                        text = stringResource(R.string.logs_action_block),
+                        onClick = { close { onAction(DomainAction.BLOCK) } },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = enabled && d.isNotBlank(),
+                        variant = ButtonVariant.Primary,
+                    )
+                    if (whitelisted) {
+                        TextButton(
+                            text = stringResource(R.string.logs_action_unallowlist),
+                            onClick = { close { onAction(DomainAction.UNBLOCK) } },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = enabled,
+                        )
+                    }
+                }
+                TextButton(
+                    text = stringResource(R.string.cancel),
+                    onClick = { close { onDismiss() } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.logs_action_hint),
+                fontSize = 11.sp,
+                color = ZeroTheme.colors.contentMuted,
             )
         }
+    }
+}
+
+/** 详情里那个小状态胶囊。 */
+@Composable
+private fun StatusPill(
+    text: String? = null,
+    blocked: Boolean = false,
+    color: Color = ZeroTheme.colors.success,
+) {
+    val bg = if (text == null) {
+        if (blocked) ZeroTheme.colors.danger else ZeroTheme.colors.success
+    } else {
+        color
+    }
+    val label = text ?: stringResource(
+        if (blocked) R.string.logs_blocked else R.string.logs_allowed,
+    )
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(bg.copy(alpha = 0.14f))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Text(text = label, fontSize = 12.sp, color = bg)
     }
 }
 

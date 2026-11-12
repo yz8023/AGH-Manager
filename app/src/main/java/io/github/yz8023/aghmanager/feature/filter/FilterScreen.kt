@@ -47,6 +47,7 @@ import io.github.yz8023.aghmanager.data.FilterItem
 import io.github.yz8023.aghmanager.feature.agh.AghCardModifier
 import io.github.yz8023.aghmanager.feature.agh.ConnBanner
 import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
+import io.github.yz8023.aghmanager.feature.agh.itemEntrance
 import io.github.yz8023.aghmanager.feature.agh.aghContentPadding
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
@@ -147,6 +148,7 @@ fun FilterScreen(bottomPadding: Dp) {
                         emptyText = stringResource(R.string.filter_empty_hint),
                         onToggle = { url, on -> vm.setFilterEnabled(url, on) },
                         onRemove = { vm.removeFilterUrl(it.url, false) },
+                        modifier = Modifier.itemEntrance(1),
                     )
                 }
                 item {
@@ -268,9 +270,10 @@ private fun FilterList(
     emptyText: String,
     onToggle: (String, Boolean) -> Unit,
     onRemove: (FilterItem) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) {
-        Card(modifier = AghCardModifier) {
+        Card(modifier = modifier.then(AghCardModifier)) {
             Text(
                 text = emptyText,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
@@ -280,7 +283,7 @@ private fun FilterList(
         }
         return
     }
-    ListCard(AghCardModifier) {
+    ListCard(modifier.then(AghCardModifier)) {
         items.forEach { filter ->
             SwitchPreference(
                 title = filter.name.ifBlank { filter.url },

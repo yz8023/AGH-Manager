@@ -522,4 +522,9 @@ aa:bb:cc:dd:ee:ff</string>
     <string name="page_tls">加密设置</string>
     <string name="tls_note">这一页只读：这个模块的 AGH 只提供了状态查询接口，改证书请在网页端或用配置文件。</string>
     <string name="filter_url_label">订阅地址</string>
+    <string name="logs_action_block">拦截这个域名</string>
+    <string name="logs_action_unblock">撤销拦截</string>
+    <string name="logs_action_allowlist">加入白名单（撤销拦截并放行）</string>
+    <string name="logs_action_unallowlist">移出白名单</string>
+    <string name="logs_action_hint">拦截 = 加规则 ||域名^；撤销拦截 = 只删掉这条规则；加入白名单 = 删掉拦截规则并加上 @@||域名^（优先级最高）。</string>
 </resources>
