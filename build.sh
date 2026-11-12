@@ -26,7 +26,7 @@ fi
 export JAVA_HOME="$JDKDIR"
 
 # 2) Android SDK —— platform 37 + build-tools 37
-if [ ! -d "$SDK/platforms/android-37" ]; then
+if [ ! -d "$SDK/build-tools/37.0.0" ]; then
   echo "==> 下载 Android cmdline-tools"
   mkdir -p "$CACHE/cmdline-tools"
   curl -sSL -o "$CACHE/ct.zip" \
@@ -34,8 +34,12 @@ if [ ! -d "$SDK/platforms/android-37" ]; then
   unzip -qo "$CACHE/ct.zip" -d "$CACHE/cmdline-tools"
   rm -f "$CACHE/ct.zip"
   echo "==> 安装 platforms;android-37.0 + build-tools;37.0.0"
-  yes | "$CACHE/cmdline-tools/cmdline-tools/bin/sdkmanager" --sdk_root="$SDK" \
+  # 关掉 pipefail：sdkmanager 读完就退，前面的 yes 会被 SIGPIPE 干掉（141），
+  # 开着 pipefail 会把整条流水线判成失败，明明 SDK 已经装好了也报错退出。
+  set +o pipefail
+  yes 2>/dev/null | "$CACHE/cmdline-tools/cmdline-tools/bin/sdkmanager" --sdk_root="$SDK" \
         "platforms;android-37.0" "build-tools;37.0.0" "platform-tools" >/dev/null
+  set -o pipefail
 fi
 export ANDROID_HOME="$SDK"
 export ANDROID_SDK_ROOT="$SDK"
@@ -54,6 +58,11 @@ cd "$(dirname "$0")"
 
 # --max-workers=1 是为了在 2GB 内存的机器上不被 OOM kill；
 # 你自己的机器内存够的话可以去掉它，会快很多。
-TASK="assemble${1:-Debug}"
+case "${1:-debug}" in
+  release|Release|r) TASK="assembleRelease" ;;
+  *) TASK="assembleDebug" ;;
+esac
 echo "==> $TASK"
-exec "$GRADLE/bin/gradle" --no-daemon --max-workers=1 ":$TASK" --console=plain
+# 注意别加 ":" 前缀：任务名前面带冒号 gradle 只会在根项目里找，
+# 而 assembleRelease 定义在 :app 子项目上，加了必然报 "task not found"。
+exec "$GRADLE/bin/gradle" --no-daemon --max-workers=1 "$TASK" --console=plain

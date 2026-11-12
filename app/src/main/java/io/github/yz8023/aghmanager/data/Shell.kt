@@ -204,6 +204,111 @@ object Shell {
     }
 
     // ---------------------------------------------------------------
+    // 一次性探测（启动提速用）
+    // ---------------------------------------------------------------
+
+    /** 一次探测拿回来的全部信息。 */
+    data class EnvProbe(
+        val root: Boolean = false,
+        val module: Boolean = false,
+        val webPort: Int = 0,
+        val dnsPort: Int = 0,
+        val hijackPort: Int = 0,
+        val running: Boolean = false,
+    )
+
+    /**
+     * 一次性把「有没有 root / 模块装没装 / 网页端口 / DNS 端口 / 劫持端口 / 进程在不在跑」
+     * 全部取回来，**只拉起一个 root shell**。
+     *
+     * 之前 detect() 是 5 次独立的 su()：hasRoot / moduleInstalled / detectWebPort /
+     * detectDnsPort / detectHijackPort。每次 su 都要新起一个 root 进程，
+     * 真机上一趟 100~500ms，光探测就 0.5~2.5 秒，这就是「启动要等半天」的来源。
+     * 合并之后只剩一次进程拉起，探测总耗时等于最长那一条命令。
+     *
+     * 输出每行一个 `键=值`，解析时按行首匹配；某一段没输出就当 0 / false，
+     * 不会因为其中一条命令没输出而把整次探测搞挂。
+     * 末尾的 `true` 是必须的：最后一条命令是扫 /proc 的循环，AGH 没起来时它退出码非 0，
+     * 不加的话 su() 会当成整条命令失败抛异常，于是「有 root」被误判成「没 root」。
+     */
+    fun probeAll(): EnvProbe {
+        val out = try {
+            su(PROBE_CMD, 12)
+        } catch (_: Exception) {
+            // su 本身就跑不起来（没 root / 授权被拒），root 一定是 false
+            return EnvProbe(root = false)
+        }
+        var module = false
+        var web = 0
+        var dns = 0
+        var hijack = 0
+        var running = false
+        out.lineSequence().forEach { raw ->
+            val line = raw.trim()
+            when {
+                line.startsWith("M=1") -> module = true
+                line.startsWith("W=") -> web = line.substring(2).trim().toIntOrNull() ?: 0
+                line.startsWith("D=") -> dns = line.substring(2).trim().toIntOrNull() ?: 0
+                line.startsWith("H=") -> hijack = line.substring(2).trim().toIntOrNull() ?: 0
+                line.startsWith("P=1") -> running = true
+            }
+        }
+        return EnvProbe(
+            root = true,
+            module = module,
+            webPort = web.takeIf { it in 1..65535 } ?: 0,
+            dnsPort = dns.takeIf { it in 1..65535 } ?: 0,
+            hijackPort = hijack.takeIf { it in 1..65535 } ?: 0,
+            running = running,
+        )
+    }
+
+    private val PROBE_CMD: String =
+        "echo R=\$(id -u 2>/dev/null); " +
+            "[ -d $MODULE_DIR ] && echo M=1 || echo M=0; " +
+            "W=\$(sed -n '/^http:/,/^[^[:space:]]/p' $YAML 2>/dev/null | " +
+            "grep -m1 'address:' | sed 's/.*://' | sed 's/[^0-9]//g'); " +
+            "[ -n \"\$W\" ] || W=\$(grep -m1 'address:' $YAML 2>/dev/null | " +
+            "sed 's/.*://' | sed 's/[^0-9]//g'); " +
+            "echo W=\$W; " +
+            "D=\$(sed -n '/^dns:/,/^[^[:space:]]/p' $YAML 2>/dev/null | " +
+            "grep -m1 -E '^[[:space:]]*port:' | sed 's/.*:[[:space:]]*//' | sed 's/[^0-9]//g'); " +
+            "[ -n \"\$D\" ] || D=\$(grep -m1 '^redir_port=' $CONF 2>/dev/null | " +
+            "sed 's/.*=//' | sed 's/[^0-9]//g'); " +
+            "echo D=\$D; " +
+            "echo H=\$(iptables -t nat -S ADGUARD 2>/dev/null | " +
+            "grep -m1 -e '--to-ports' | sed 's/.*--to-ports //' | sed 's/[^0-9]//g'); " +
+            "for p in /proc/[0-9]*; do " +
+            "grep -q '$BIN' \$p/cmdline 2>/dev/null && { echo P=1; break; }; done; " +
+            "true"
+
+    /**
+     * 等 AGH 起来，最多 [maxSec] 秒。
+     *
+     * 整个等待循环放在**一个** root shell 里跑。之前是 Kotlin 侧 `for` + `Thread.sleep`
+     * 每次都调 aghRunning()，也就是每秒一个新 su —— 二十几秒的等待会拉起二十几个
+     * root 进程，既慢又耗电。现在一次 su 搞定，进程一起来立刻返回。
+     */
+    private fun waitForAgh(maxSec: Int = 20): Boolean {
+        val cmd = "i=0; up=0; " +
+            "while [ \$i -lt $maxSec ]; do " +
+            "for p in /proc/[0-9]*; do " +
+            "if grep -q '$BIN' \$p/cmdline 2>/dev/null; then up=1; break; fi; " +
+            "done; " +
+            "[ \$up -eq 1 ] && break; " +
+            "i=\$((i+1)); " +
+            "sleep 1; " +
+            "done; " +
+            "echo UP=\$up"
+        val out = try {
+            su(cmd, maxSec + 20)
+        } catch (_: Exception) {
+            return false
+        }
+        return out.contains("UP=1")
+    }
+
+    // ---------------------------------------------------------------
     // 运维操作
     // ---------------------------------------------------------------
 
@@ -213,21 +318,14 @@ object Shell {
      *   -> 同步 config.prop 的 redir_port
      * 整个流程是脱离执行的，App 不会被卡住，也不会误杀刚起来的进程。
      */
-    fun restartAgh(): String {
-        if (aghRunning().not()) {
+    fun restartAgh(wasRunning: Boolean = true): String {
+        if (wasRunning.not()) {
             // 没在跑就直接拉，省掉 restart.sh 里那段 12 秒等待
             detached(startAghCmd(), MARKER)
         } else {
             detached("sh $RESTART agh", MARKER)
         }
-        var up = false
-        for (i in 0 until 30) {
-            Thread.sleep(1000)
-            if (aghRunning()) {
-                up = true
-                break
-            }
-        }
+        val up = waitForAgh(20)
         val tail = try {
             su("tail -n 12 $MARKER 2>/dev/null", 8)
         } catch (_: Exception) {

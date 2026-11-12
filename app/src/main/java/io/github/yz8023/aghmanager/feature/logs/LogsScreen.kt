@@ -10,8 +10,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -46,7 +47,7 @@ import io.github.yz8023.aghmanager.feature.agh.aghContentPadding
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 
-/** 日志页：查询日志和运行日志两个页签。 */
+/** 日志页：查询日志和运行日志两个页签。查询日志每条可以直接拦截 / 放行。 */
 @Composable
 fun LogsScreen(bottomPadding: Dp) {
     val vm = appViewModel { AghVm() }
@@ -60,6 +61,11 @@ fun LogsScreen(bottomPadding: Dp) {
     SnackbarBridge(vm, snackbar)
     val pullState = rememberPullRefreshState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val ready = conn == Conn.OK
+
+    LaunchedEffect(Unit) {
+        if (queryLog.isEmpty()) vm.loadQueryLog()
+    }
 
     val tabs = listOf(
         stringResource(R.string.logs_query),
@@ -83,7 +89,7 @@ fun LogsScreen(bottomPadding: Dp) {
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = aghContentPadding(padding),
             ) {
-                if (conn != Conn.OK) {
+                if (conn.failed) {
                     item { ConnBanner(conn = conn, message = message, onRetry = vm::detect) }
                 }
 
@@ -110,8 +116,22 @@ fun LogsScreen(bottomPadding: Dp) {
                             }
                         }
                     } else {
-                        items(queryLog.size) { index ->
-                            QueryLogCard(queryLog[index], modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                        itemsIndexed(queryLog) { _, entry ->
+                            QueryLogCard(
+                                entry = entry,
+                                enabled = ready,
+                                onBlock = { vm.blockDomain(entry.domain, true) },
+                                onAllow = { vm.blockDomain(entry.domain, false) },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            )
+                        }
+                        item {
+                            Text(
+                                text = stringResource(R.string.logs_tip),
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                                fontSize = 12.sp,
+                                color = ZeroTheme.colors.contentMuted,
+                            )
                         }
                     }
                     item {
@@ -119,7 +139,7 @@ fun LogsScreen(bottomPadding: Dp) {
                             text = stringResource(R.string.act_load_more),
                             onClick = { vm.loadQueryLog(200) },
                             modifier = AghCardModifier.fillMaxWidth(),
-                            enabled = conn == Conn.OK,
+                            enabled = ready,
                         )
                     }
                 } else {
@@ -156,9 +176,21 @@ fun LogsScreen(bottomPadding: Dp) {
     }
 }
 
-/** 一条查询日志。 */
+/**
+ * 一条查询日志。
+ *
+ * 「拦截 / 取消拦截」写的是自定义过滤规则（见 [AghVm.blockDomain]），
+ * 所以这里显示的是**当前这条请求**的状态，不代表这个域名以后一定会被拦截：
+ * 已经拦了的给「取消拦截」，没拦的给「拦截」。
+ */
 @Composable
-private fun QueryLogCard(entry: QueryLogEntry, modifier: Modifier = Modifier) {
+private fun QueryLogCard(
+    entry: QueryLogEntry,
+    enabled: Boolean,
+    onBlock: () -> Unit,
+    onAllow: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val blocked = entry.reason.contains("Filtered", ignoreCase = true)
     Card(modifier = modifier) {
         Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
@@ -173,7 +205,11 @@ private fun QueryLogCard(entry: QueryLogEntry, modifier: Modifier = Modifier) {
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = if (blocked) stringResource(R.string.logs_blocked) else stringResource(R.string.logs_allowed),
+                    text = if (blocked) {
+                        stringResource(R.string.logs_blocked)
+                    } else {
+                        stringResource(R.string.logs_allowed)
+                    },
                     fontSize = 12.sp,
                     color = if (blocked) ZeroTheme.colors.danger else ZeroTheme.colors.success,
                 )
@@ -182,6 +218,7 @@ private fun QueryLogCard(entry: QueryLogEntry, modifier: Modifier = Modifier) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = entry.client,
+                    modifier = Modifier.weight(1f),
                     fontSize = 12.sp,
                     color = ZeroTheme.colors.contentMuted,
                     maxLines = 1,
@@ -205,6 +242,22 @@ private fun QueryLogCard(entry: QueryLogEntry, modifier: Modifier = Modifier) {
                     color = ZeroTheme.colors.contentMuted,
                     maxLines = 2,
                 )
+            }
+            if (entry.domain.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TextButton(
+                        text = stringResource(
+                            if (blocked) R.string.logs_unblock else R.string.logs_block,
+                        ),
+                        onClick = if (blocked) onAllow else onBlock,
+                        enabled = enabled,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }

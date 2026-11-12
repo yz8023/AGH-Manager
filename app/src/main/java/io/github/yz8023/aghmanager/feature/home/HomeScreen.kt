@@ -100,7 +100,7 @@ fun HomeScreen(
             ) {
                 item { StatusCard(vm, conn, status.version, status.dnsAddress, status.dnsPort) }
 
-                if (conn != Conn.OK) {
+                if (conn.failed) {
                     item { ConnBanner(conn = conn, message = message, onRetry = vm::detect) }
                 }
 

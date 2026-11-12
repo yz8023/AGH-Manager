@@ -6,6 +6,39 @@
 - 包名 `io.github.yz8023.aghmanager`，minSdk 24（Android 7.0+），targetSdk 37
 - 产物 1.5 MB（R8 之后，单 dex）
 - 需要 root，但**只用在两个地方**：读 AGH 端口、执行重启类操作。其余全走 HTTP
+- v2.3 起启动走「快路径」：先用上次记住的端口直接发一个 HTTP，命中就**完全不用拉起 root**
+
+## 启动为什么快了（v2.3）
+
+v2.2 及之前，一次 `detect()` 要串行跑：
+
+```
+su hasRoot → su moduleInstalled → su detectWebPort → su detectDnsPort → su detectHijackPort
+→ HTTP /control/status
+→ HTTP /control/stats → HTTP safebrowsing → HTTP parental → HTTP filtering → HTTP querylog
+```
+
+每个 `su` 都要新起一个 root shell（真机上一趟 100~500ms），5 个就是 0.5~2.5 秒，
+后面 5 个 HTTP 又是串行的 5 个来回。改完是这样：
+
+| 改动 | 改前 | 改后 |
+|---|---|---|
+| 环境探测 | 5 次 `su`，每次一个新 root 进程 | **1 次 `su`**：`Shell.probeAll()` 一条 shell 脚本把 root / 模块 / 网页端口 / DNS 端口 / 劫持端口 / 进程状态全取回来，按 `键=值` 逐行解析 |
+| 首屏 | 必须等 root 探测完 | **快路径**：拿 `Prefs.lastPort` 直接打一枪 `/control/status`，命中就几十毫秒出首屏 |
+| 探测没命中时 | 阻塞首屏 | 只有这时才走 root，且只跑一次 `probeAll()` |
+| 首屏之后的刷新 | — | `verifyInBackground()` 后台补一次探测，把 DNS / 劫持端口刷成真值；发现端口换了就**静默切过去**，不打断用户 |
+| 数据加载 | 4 个 HTTP 串行 | `coroutineScope { async(Dispatchers.IO) { … } × 4 }` 并发，总耗时≈最慢的那一个 |
+| `restartAgh` 轮询 | Kotlin 侧 30 × `Thread.sleep(1000)` + 每次一个新 `su` | 等待循环整个放进**一个** root shell，进程一起来立刻返回 |
+
+顺带修掉一个更要命的 bug：**导航框架给每个页面单独的 `ViewModelStoreOwner`**，
+导致 `MainActivity` 里 `startOnce()` 探测的是一份 `AghVm`，四个标签页用的是另一份 ——
+表现就是首页连上了、过滤页和日志页一直是空的（过滤页还会一直挂一张「连接失败」卡）。
+`core/AppContainer.kt` 的 `appViewModel()` 现在把 ViewModel 统一钉在 **Activity** 作用域上，
+全 App 只有一份 `AghVm`。
+
+另外 `Conn` 加了 `failed` 属性：只有 `NO_ROOT / NO_MODULE / NO_PORT / ERR` 才算失败。
+之前 `conn != Conn.OK` 会在 `INIT` 和 `DETECTING` 阶段就弹「连接失败」，
+现在探测中不再误报。
 
 ## UI 壳：ZeroUI（整个应用模块直接 fork）
 

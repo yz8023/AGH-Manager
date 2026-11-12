@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.zeroui.kit.theme.DarkMode
 import com.zeroui.kit.theme.UiStyle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,7 +18,31 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** 连接阶段。UI 靠它决定显示加载、错误页还是正常内容。 */
-enum class Conn { INIT, DETECTING, OK, NO_ROOT, NO_MODULE, NO_PORT, ERR }
+enum class Conn {
+    /** 还没开始（首帧） */
+    INIT,
+
+    /** 正在探测，不算失败 —— 别在这时候弹「连接失败」 */
+    DETECTING,
+
+    /** 已连上 */
+    OK,
+
+    /** 没拿到 root */
+    NO_ROOT,
+
+    /** 模块没装 */
+    NO_MODULE,
+
+    /** 读不到网页端口 */
+    NO_PORT,
+
+    /** 其它错误 */
+    ERR;
+
+    /** 只有这几种才是「真的连不上」，UI 才该弹错误卡。 */
+    val failed: Boolean get() = this != INIT && this != DETECTING && this != OK
+}
 
 /** 轻量持久化，就存几个配置项。 */
 object Prefs {
@@ -52,6 +78,21 @@ object Prefs {
     var portOverride: Int
         get() = p().getInt("port", 0)
         set(v) = p().edit().putInt("port", v).apply()
+
+    // 下面三个是「上次连上时记住的值」。AGH 每次开机都会换随机端口，
+    // 但绝大多数情况下跟上一次是同一个 —— 启动时先用它直接发一个 HTTP，
+    // 命中就完全不用拉起 root shell（省掉 0.5~2.5 秒）。
+    var lastPort: Int
+        get() = p().getInt("last_port", 0)
+        set(v) = p().edit().putInt("last_port", v).apply()
+
+    var lastDnsPort: Int
+        get() = p().getInt("last_dns_port", 0)
+        set(v) = p().edit().putInt("last_dns_port", v).apply()
+
+    var lastHijackPort: Int
+        get() = p().getInt("last_hijack_port", 0)
+        set(v) = p().edit().putInt("last_hijack_port", v).apply()
 
     /** 引导页看没看过 */
     var welcomeDone: Boolean
@@ -110,6 +151,14 @@ class AghVm : ViewModel() {
     private val _filters = MutableStateFlow<List<FilterItem>>(emptyList())
     val filters: StateFlow<List<FilterItem>> = _filters.asStateFlow()
 
+    /** 用户自定义过滤规则（一行一条）。和订阅列表同一个接口取回来。 */
+    private val _userRules = MutableStateFlow<List<String>>(emptyList())
+    val userRules: StateFlow<List<String>> = _userRules.asStateFlow()
+
+    /** AGH 进程在不在跑（root 探测才有，快路径下是 false 直到后台补探测）。 */
+    private val _aghRunning = MutableStateFlow(false)
+    val aghRunning: StateFlow<Boolean> = _aghRunning.asStateFlow()
+
     private var started = false
 
     private val _checks = MutableStateFlow<List<CheckItem>>(emptyList())
@@ -124,28 +173,41 @@ class AghVm : ViewModel() {
         detect()
     }
 
-    /** 引导页的环境检查：root / 模块 / AGH 进程 / 接口连通，逐项跑一遍。 */
+    /**
+     * 引导页的环境检查：root / 模块 / AGH 进程 / 接口连通，逐项跑一遍。
+     *
+     * 前四项全部来自同一次 [Shell.probeAll]（一个 su），只有最后「接口通不通」是真的发 HTTP。
+     */
     fun runSetupChecks() {
         viewModelScope.launch {
             _checking.value = true
             val result = withContext(Dispatchers.IO) {
                 val list = mutableListOf<CheckItem>()
-                val root = Shell.hasRoot()
-                list += CheckItem("root", "已获取 root 权限", root,
-                    if (root) "" else "首次打开请允许 root 授权，否则读不到 AGH 端口")
-                val mod = if (root) Shell.moduleInstalled() else false
-                list += CheckItem("module", "AGH 模块已安装", mod,
-                    if (mod) "" else "没找到 /data/adb/modules/AdGuardHome")
-                val port = if (mod) Shell.detectWebPort() else 0
-                list += CheckItem("port", "读到网页端口", port > 0,
-                    if (port > 0) "127.0.0.1:$port" else "AdGuardHome.yaml 里没有 http.address")
-                val running = if (mod) Shell.aghRunning() else false
-                list += CheckItem("running", "AGH 正在运行", running,
-                    if (running) "" else "进程没起来，进 App 后点「重启 AGH」")
+                val probe = Shell.probeAll()
+                list += CheckItem(
+                    "root", "已获取 root 权限", probe.root,
+                    if (probe.root) "" else "首次打开请允许 root 授权，否则读不到 AGH 端口",
+                )
+                list += CheckItem(
+                    "module", "AGH 模块已安装", probe.module,
+                    if (probe.module) "" else "没找到 /data/adb/modules/AdGuardHome",
+                )
+                list += CheckItem(
+                    "port", "读到网页端口", probe.webPort > 0,
+                    if (probe.webPort > 0) {
+                        "127.0.0.1:${probe.webPort}"
+                    } else {
+                        "AdGuardHome.yaml 里没有 http.address"
+                    },
+                )
+                list += CheckItem(
+                    "running", "AGH 正在运行", probe.running,
+                    if (probe.running) "" else "进程没起来，进 App 后点「重启 AGH」",
+                )
                 var api = false
                 var apiDetail = ""
-                if (port > 0) {
-                    AghApi.port = port
+                if (probe.webPort > 0) {
+                    AghApi.port = probe.webPort
                     AghApi.user = Prefs.user
                     AghApi.pass = Prefs.pass
                     api = try {
@@ -168,61 +230,148 @@ class AghVm : ViewModel() {
     fun clearMessage() { _message.value = "" }
     fun clearToast() { _toast.value = null }
 
-    /** 探测：root → 模块 → 端口 → 接口。任何一步失败都给出明确原因。 */
+    /**
+     * 探测并连接。
+     *
+     * 分两步，绝大多数情况下只走第一步：
+     *
+     *  **快路径** —— 拿上次记住的端口直接发一个 `/control/status`。
+     *  AGH 每次开机随机换端口，但多数时候跟上一次一样；命中就完全不用拉起 root shell，
+     *  整个启动从「两三秒」变成「一次本机 HTTP 的耗时」（通常几十毫秒）。
+     *
+     *  **慢路径** —— 快路径没命中（AGH 重启过 / 首次安装 / 端口真变了）才用 root 探测，
+     *  而且只用 **一个** su 把 root / 模块 / 三个端口 / 进程状态全取回来。
+     */
     fun detect() {
         viewModelScope.launch {
             _busy.value = true
             _conn.value = Conn.DETECTING
-            _message.value = "正在检测环境…"
-            val result: Pair<Conn, String> = withContext(Dispatchers.IO) {
-                try {
-                    if (!Shell.hasRoot()) return@withContext Conn.NO_ROOT to "没有拿到 root 权限"
-                    if (!Shell.moduleInstalled()) {
-                        return@withContext Conn.NO_MODULE to
-                            "找不到 /data/adb/modules/AdGuardHome，模块可能没装或没启用"
-                    }
-                    val port = Prefs.portOverride.takeIf { it > 0 } ?: Shell.detectWebPort()
-                    if (port <= 0) {
-                        // 把 yaml 的 http: 段原样带出来，一眼就能看出是文件不存在、
-                        // 缩进变了、还是 address 行的写法跟预期不一样。
-                        return@withContext Conn.NO_PORT to
-                            "读不到 AGH 的网页端口（yaml 里 http: 段的 address）\n\n" +
-                            Shell.yamlHttpSection()
-                    }
-                    AghApi.port = port
-                    AghApi.user = Prefs.user
-                    AghApi.pass = Prefs.pass
-                    _dnsPort.value = Shell.detectDnsPort()
-                    _hijackPort.value = Shell.detectHijackPort()
-                    _status.value = StatusInfo.parse(AghApi.obj("/control/status"))
-                    Conn.OK to "已连接 127.0.0.1:$port"
-                } catch (e: Exception) {
-                    Conn.ERR to (e.message ?: "未知错误")
+            _message.value = "正在连接…"
+
+            val cached = Prefs.portOverride.takeIf { it > 0 } ?: Prefs.lastPort
+            if (cached > 0) {
+                val status = withContext(Dispatchers.IO) { fastTry(cached) }
+                if (status != null) {
+                    AghApi.port = cached
+                    _status.value = status
+                    _dnsPort.value = Prefs.lastDnsPort
+                    _hijackPort.value = Prefs.lastHijackPort
+                    _busy.value = false
+                    _conn.value = Conn.OK
+                    _message.value = "已连接 127.0.0.1:$cached"
+                    loadAll()
+                    // 首屏已经出来了，再悄悄补一次 root 探测，
+                    // 把 DNS 端口 / 劫持端口 / 进程状态刷新成真值。
+                    verifyInBackground()
+                    return@launch
                 }
             }
+
+            val result: Pair<Conn, String> = withContext(Dispatchers.IO) { slowDetect() }
             _busy.value = false
             _conn.value = result.first
             _message.value = result.second
-            if (result.first == Conn.OK) {
-                loadStats()
-                loadFlags()
-                loadFilters()
-                loadQueryLog()
+            if (result.first == Conn.OK) loadAll()
+        }
+    }
+
+    /** 快路径：拿候选端口直接打一枪 /control/status，命中返回状态，没命中返回 null。 */
+    private fun fastTry(port: Int): StatusInfo? {
+        AghApi.user = Prefs.user
+        AghApi.pass = Prefs.pass
+        val body = AghApi.tryStatus(port, 1_200) ?: return null
+        return try {
+            val o = JSONObject(body)
+            // /control/status 一定有 version / dns_address，拿它当「确实是 AGH」的凭据，
+            // 免得命中了别的应用导致后面全是空数据。
+            if (o.s("version").isBlank() && o.s("dns_address").isBlank()) null
+            else StatusInfo.parse(o)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** 慢路径：一次 su 拿全信息，再发一个 HTTP 确认接口通。 */
+    private fun slowDetect(): Pair<Conn, String> = try {
+        val probe = Shell.probeAll()
+        if (!probe.root) return Conn.NO_ROOT to "没有拿到 root 权限"
+        if (!probe.module) {
+            return Conn.NO_MODULE to "找不到 /data/adb/modules/AdGuardHome，模块可能没装或没启用"
+        }
+        val port = Prefs.portOverride.takeIf { it > 0 } ?: probe.webPort
+        if (port <= 0) {
+            // 把 yaml 的 http: 段原样带出来，一眼就能看出是文件不存在、
+            // 缩进变了、还是 address 行的写法跟预期不一样。
+            return Conn.NO_PORT to
+                "读不到 AGH 的网页端口（yaml 里 http: 段的 address）\n\n" +
+                Shell.yamlHttpSection()
+        }
+        AghApi.port = port
+        AghApi.user = Prefs.user
+        AghApi.pass = Prefs.pass
+        _dnsPort.value = probe.dnsPort
+        _hijackPort.value = probe.hijackPort
+        _aghRunning.value = probe.running
+        Prefs.lastPort = port
+        Prefs.lastDnsPort = probe.dnsPort
+        Prefs.lastHijackPort = probe.hijackPort
+        _status.value = StatusInfo.parse(AghApi.obj("/control/status"))
+        Conn.OK to "已连接 127.0.0.1:$port"
+    } catch (e: Exception) {
+        Conn.ERR to (e.message ?: "未知错误")
+    }
+
+    /**
+     * 快路径命中之后的补充探测：只为了把 DNS 端口 / 劫持端口 / 进程状态刷成真值。
+     *
+     * 这一趟在后台跑，不阻塞首屏。发现端口换了就静默切过去 ——
+     * 反正接口是通的，没必要打断用户去弹一次「重新连接」。
+     */
+    private fun verifyInBackground() {
+        viewModelScope.launch {
+            val probe = withContext(Dispatchers.IO) {
+                runCatching { Shell.probeAll() }.getOrNull()
+            } ?: return@launch
+            _aghRunning.value = probe.running
+            _dnsPort.value = probe.dnsPort
+            _hijackPort.value = probe.hijackPort
+            if (probe.dnsPort > 0) Prefs.lastDnsPort = probe.dnsPort
+            if (probe.hijackPort > 0) Prefs.lastHijackPort = probe.hijackPort
+            if (probe.webPort > 0 && probe.webPort != AghApi.port) {
+                AghApi.port = probe.webPort
+                Prefs.lastPort = probe.webPort
+                withContext(Dispatchers.IO) {
+                    runCatching { _status.value = StatusInfo.parse(AghApi.obj("/control/status")) }
+                }
+            }
+        }
+    }
+
+    /**
+     * 连上之后的数据加载。
+     *
+     * 四个请求并发发，总耗时约等于最慢的那一个。之前是串行，
+     * stats → safebrowsing → parental → filtering → querylog 五个来回全堵在启动路径上。
+     */
+    fun loadAll() {
+        viewModelScope.launch {
+            coroutineScope {
+                val a = async(Dispatchers.IO) { reloadStats() }
+                val b = async(Dispatchers.IO) { reloadFlags() }
+                val c = async(Dispatchers.IO) { reloadFilters() }
+                val d = async(Dispatchers.IO) { reloadQueryLog(60) }
+                a.await(); b.await(); c.await(); d.await()
             }
         }
     }
 
     fun loadStats() {
-        viewModelScope.launch {
-            val s = withContext(Dispatchers.IO) {
-                try {
-                    StatsInfo.parse(AghApi.obj("/control/stats"))
-                } catch (_: Exception) {
-                    null
-                }
-            }
-            s?.let { _stats.value = it }
-        }
+        viewModelScope.launch { withContext(Dispatchers.IO) { reloadStats() } }
+    }
+
+    private suspend fun reloadStats() {
+        runCatching { StatsInfo.parse(AghApi.obj("/control/stats")) }
+            .getOrNull()?.let { _stats.value = it }
     }
 
     /** 会改配置的请求统一走这里：后台执行 + 出错弹提示。 */
@@ -254,7 +403,7 @@ class AghVm : ViewModel() {
         }
     }
 
-    fun restartAgh() = act("重启 AGH", reloadAfter = true) { Shell.restartAgh() }
+    fun restartAgh() = act("重启 AGH", reloadAfter = true) { Shell.restartAgh(_aghRunning.value) }
     fun restartBox() = act("重启代理") { Shell.restartBox() }
     fun refreshFilters() = act("更新过滤规则") { Shell.refreshFilters() }
     fun clearCache() = act("清空 DNS 缓存") {
@@ -297,15 +446,19 @@ class AghVm : ViewModel() {
 
     /** 读安全浏览 / 家长控制的开关状态。 */
     fun loadFlags() {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                _safeBrowsing.value = runCatching {
-                    AghApi.obj("/control/safebrowsing/status").b("enabled")
-                }.getOrDefault(false)
-                _parental.value = runCatching {
-                    AghApi.obj("/control/parental/status").b("enabled")
-                }.getOrDefault(false)
+        viewModelScope.launch { withContext(Dispatchers.IO) { reloadFlags() } }
+    }
+
+    private suspend fun reloadFlags() {
+        coroutineScope {
+            val a = async(Dispatchers.IO) {
+                runCatching { AghApi.obj("/control/safebrowsing/status").b("enabled") }.getOrDefault(false)
             }
+            val b = async(Dispatchers.IO) {
+                runCatching { AghApi.obj("/control/parental/status").b("enabled") }.getOrDefault(false)
+            }
+            _safeBrowsing.value = a.await()
+            _parental.value = b.await()
         }
     }
 
@@ -319,21 +472,64 @@ class AghVm : ViewModel() {
         if (on) "家长控制已开启" else "家长控制已关闭"
     }
 
-    /** 拉订阅列表。 */
+    /** 拉订阅列表 + 自定义规则（同一个接口，一次拿全）。 */
     fun loadFilters() {
-        viewModelScope.launch {
-            val list = withContext(Dispatchers.IO) {
-                runCatching {
-                    val array = AghApi.obj("/control/filtering/status").optJSONArray("filters")
-                        ?: return@runCatching emptyList<FilterItem>()
-                    (0 until array.length()).mapNotNull { i ->
-                        array.optJSONObject(i)?.let { FilterItem.parse(it) }
-                    }
-                }.getOrDefault(emptyList())
+        viewModelScope.launch { withContext(Dispatchers.IO) { reloadFilters() } }
+    }
+
+    private suspend fun reloadFilters() {
+        runCatching {
+            val o = AghApi.obj("/control/filtering/status")
+            val array = o.optJSONArray("filters")
+            _filters.value = (0 until (array?.length() ?: 0)).mapNotNull { i ->
+                array?.optJSONObject(i)?.let { FilterItem.parse(it) }
             }
-            _filters.value = list
+            _userRules.value = o.strList("user_rules")
         }
     }
+
+    /** 保存自定义过滤规则（整段覆盖，一行一条）。 */
+    fun saveUserRules(text: String) = act("保存自定义规则") {
+        val rules = text.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+        AghApi.postText(
+            "/control/filtering/set_rules",
+            JSONObject().put("rules", rules.joinToString("\n")).toString(),
+        )
+        _userRules.value = rules
+        "自定义规则已保存（${rules.size} 条）"
+    }
+
+    /**
+     * 从查询日志里一键拦截 / 放行一个域名。
+     *
+     * AGH 没有「按域名拉黑」的单独接口，标准做法就是往自定义规则里写一条：
+     *   `||example.com^`    拦截（含所有子域名）
+     *   `@@||example.com^`  放行（白名单，优先级高于拦截规则）
+     * 切方向时先把相反的那条删掉，否则两条规则互相打架，表现是「点了没反应」。
+     */
+    fun blockDomain(domain: String, block: Boolean) =
+        act(if (block) "拦截 $domain" else "放行 $domain") {
+            val d = domain.trim().trimEnd('.').lowercase()
+            if (d.isBlank()) return@act "域名是空的，没法加规则"
+            val want = if (block) "||$d^" else "@@||$d^"
+            val drop = if (block) "@@||$d^" else "||$d^"
+            val current = fetchUserRules()
+            if (current.any { it.trim() == want }) {
+                return@act if (block) "$d 已经在拦截列表里了" else "$d 已经在放行列表里了"
+            }
+            val next = current.filter { it.trim() != drop } + want
+            AghApi.postText(
+                "/control/filtering/set_rules",
+                JSONObject().put("rules", next.joinToString("\n")).toString(),
+            )
+            _userRules.value = next
+            if (block) "已拦截 $d\n规则 ||$d^" else "已放行 $d\n规则 @@||$d^"
+        }
+
+    /** 改之前先重读一次自定义规则，避免覆盖掉网页端那边刚加的规则。 */
+    private fun fetchUserRules(): List<String> =
+        runCatching { AghApi.obj("/control/filtering/status").strList("user_rules") }
+            .getOrElse { _userRules.value }
 
     /** 启用 / 停用一条订阅。 */
     fun setFilterEnabled(url: String, on: Boolean) = act(if (on) "启用订阅" else "停用订阅") {
@@ -347,18 +543,17 @@ class AghVm : ViewModel() {
 
     /** 拉查询日志，limit 是条数。 */
     fun loadQueryLog(limit: Int = 60) {
-        viewModelScope.launch {
-            val list = withContext(Dispatchers.IO) {
-                runCatching {
-                    val data = AghApi.obj("/control/querylog?limit=$limit").optJSONArray("data")
-                        ?: return@runCatching emptyList<QueryLogEntry>()
-                    (0 until data.length()).mapNotNull { i ->
-                        data.optJSONObject(i)?.let { QueryLogEntry.parse(it) }
-                    }
-                }.getOrDefault(emptyList())
+        viewModelScope.launch { withContext(Dispatchers.IO) { reloadQueryLog(limit) } }
+    }
+
+    private suspend fun reloadQueryLog(limit: Int) {
+        runCatching {
+            val data = AghApi.obj("/control/querylog?limit=$limit").optJSONArray("data")
+                ?: return@runCatching emptyList<QueryLogEntry>()
+            (0 until data.length()).mapNotNull { i ->
+                data.optJSONObject(i)?.let { QueryLogEntry.parse(it) }
             }
-            _queryLog.value = list
-        }
+        }.getOrDefault(emptyList()).let { _queryLog.value = it }
     }
 
     /** 未覆盖到的接口留了个口子，直接在 UI 里调用。 */

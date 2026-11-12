@@ -76,7 +76,7 @@ fun ToolsScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = aghContentPadding(padding),
         ) {
-            if (conn != Conn.OK) {
+            if (conn.failed) {
                 item { ConnBanner(conn = conn, message = message, onRetry = vm::detect) }
             }
 

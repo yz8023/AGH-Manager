@@ -23,6 +23,10 @@ object AghApi {
     @Volatile var user: String = "root"
     @Volatile var pass: String = "root"
 
+    /** 连的是本机的 127.0.0.1，正常情况下是毫秒级；留 3 秒余量给「AGH 卡住」的情况。 */
+    @Volatile var connectTimeoutMs: Int = 3_000
+    @Volatile var readTimeoutMs: Int = 20_000
+
     fun endpoint(): String = "http://$host:$port"
 
     private fun authHeader(): String =
@@ -34,8 +38,8 @@ object AghApi {
     private fun call(path: String, method: String, body: String?): String {
         if (port <= 0) throw IllegalStateException("还不知道 AGH 的端口")
         val conn = (URL(endpoint() + path).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 5_000
-            readTimeout = 20_000
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
             requestMethod = method
             setRequestProperty("Authorization", authHeader())
             setRequestProperty("Accept", "application/json")
@@ -66,6 +70,30 @@ object AghApi {
     fun obj(path: String): JSONObject = JSONObject(get(path))
 
     fun arr(path: String): JSONArray = JSONArray(get(path))
+
+    /**
+     * 拿一个候选端口去试 /control/status，通了就把响应体带回来，不通返回 null。
+     *
+     * 启动快路径用：AGH 每次开机都会换随机端口，但绝大多数情况下跟上一次是一样的。
+     * 先用上次的端口打一枪，命中就完全不用拉起 root shell。
+     * 端口不对时本机是 ECONNREFUSED，几乎立刻返回，不会拖慢启动。
+     */
+    fun tryStatus(port: Int, timeoutMs: Int = 1_200): String? = try {
+        val conn = (URL("http://$host:$port/control/status").openConnection() as HttpURLConnection).apply {
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs * 3
+            requestMethod = "GET"
+            setRequestProperty("Authorization", authHeader())
+            setRequestProperty("Accept", "application/json")
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else null
+        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+        conn.disconnect()
+        if (code in 200..299) text else null
+    } catch (_: Exception) {
+        null
+    }
 }
 
 // ---------- org.json 的安全取值 ----------

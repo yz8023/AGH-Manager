@@ -40,6 +40,7 @@
     <string name="auto_check_update_sub">启动时检查新版本</string>
     <string name="back">返回</string>
     <string name="cancel">取消</string>
+    <string name="save">保存</string>
     <string name="check_update">检查更新</string>
     <string name="check_update_sub">检查是否有新版本</string>
     <string name="close">关闭</string>
@@ -67,6 +68,21 @@
     <string name="filter_lists_empty_sub">连上 AGH 后会自动读取</string>
     <string name="filter_lists_section">拦截列表</string>
     <string name="filter_note">订阅列表的增删请到 AGH 网页端操作，这里只做开关与更新。</string>
+    <string name="filter_user_rules_section">自定义规则</string>
+    <string name="filter_user_rules">自定义过滤规则</string>
+    <string name="filter_user_rules_sub">%1$d 条，点开可编辑</string>
+    <string name="filter_user_rules_empty">还没有自定义规则</string>
+    <string name="filter_user_rules_hint">一行一条，支持 AdBlock 语法。常用写法：
+||example.com^ —— 拦截该域名及所有子域名
+@@||example.com^ —— 放行该域名（优先级最高）
+|example.com^ —— 精确匹配
+保存会整段覆盖，网页端那边改过的规则请在这里改完后一起保存。</string>
+    <string name="filter_user_rules_open">编辑</string>
+    <string name="filter_user_rules_title">编辑自定义过滤规则</string>
+    <string name="filter_user_rules_saved">已保存</string>
+    <string name="logs_block">拦截</string>
+    <string name="logs_unblock">取消拦截</string>
+    <string name="logs_tip">点「拦截」会往自定义规则里加一条 ||域名^；点「取消拦截」会加一条 @@||域名^ 放行。</string>
     <string name="filter_parental">家长控制</string>
     <string name="filter_parental_sub">拦截成人内容</string>
     <string name="filter_protection">防护总开关</string>

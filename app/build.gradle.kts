@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.yz8023.aghmanager"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 6
-        versionName = "2.2.2"
+        versionCode = 7
+        versionName = "2.3.0"
     }
 
     buildTypes {
