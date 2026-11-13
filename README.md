@@ -1,5 +1,11 @@
 # AGH 管理器（纯原生 Android 应用）
 
+> 这个仓库**只放 App 本身**（`app/` 业务代码 + `kit/` UI 壳）。
+> 刷机模块、手机端脚本、文档那些不在这儿。
+
+- 仓库：<https://github.com/yz8023/AGH-Manager>
+- 安装包：见 [Releases](https://github.com/yz8023/AGH-Manager/releases)
+
 用 Jetpack Compose 写的原生 App，直接调 AGH 自己的 `/control/*` REST 接口。
 默认**不是 WebView 套壳**，每个页面都是真正的 Android 控件。
 

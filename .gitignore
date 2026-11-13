@@ -1,0 +1,24 @@
+# 构建产物
+build/
+app/build/
+kit/build/
+.gradle/
+.kotlin/
+.externalNativeBuild/
+.cxx/
+captures/
+local.properties
+
+# 出包目录（release.sh 会在这里生成 apk，不进仓库）
+apk/
+
+# 签名密钥 —— 千万不要提交
+*.jks
+*.keystore
+keystore/
+
+# 系统 / 编辑器
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
