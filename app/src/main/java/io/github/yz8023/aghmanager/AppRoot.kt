@@ -3,7 +3,10 @@ package io.github.yz8023.aghmanager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -15,6 +18,8 @@ import com.zeroui.kit.navigation.page
 import com.zeroui.kit.navigation.pushUnique
 import io.github.yz8023.aghmanager.core.appViewModel
 import io.github.yz8023.aghmanager.data.AghVm
+import io.github.yz8023.aghmanager.data.Prefs
+import io.github.yz8023.aghmanager.data.StartPage
 import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
 import io.github.yz8023.aghmanager.feature.main.MainScreen
 import io.github.yz8023.aghmanager.feature.manage.AccessPage
@@ -31,6 +36,7 @@ import io.github.yz8023.aghmanager.feature.settings.HomeBackgroundPage
 import io.github.yz8023.aghmanager.feature.settings.LicensesPage
 import io.github.yz8023.aghmanager.feature.settings.NavTabsPage
 import io.github.yz8023.aghmanager.feature.settings.ThemeSettingsPage
+import io.github.yz8023.aghmanager.feature.web.WebScreen
 import io.github.yz8023.aghmanager.feature.welcome.WelcomeScreen
 import io.github.yz8023.aghmanager.navigation.AppRoute
 import top.yukonga.miuix.kmp.basic.SnackbarHost
@@ -42,17 +48,35 @@ import kotlinx.coroutines.launch
 /** Chooses between the welcome flow and the main navigation graph. */
 @Composable
 fun AppRoot(welcomeCompleted: Boolean, pageTransition: PageTransition) {
+    // 启动页面：原生界面 or AGH 网页版。
+    // 网页版刻意放在导航图**外面**全屏渲染 —— 导航转场会把页面包进 graphicsLayer，
+    // WebView 在里面容易出现黑屏 / 模糊 / 触摸偏移。
+    var startPage by remember { mutableStateOf(Prefs.startPage) }
     AnimatedContent(
         targetState = welcomeCompleted,
         transitionSpec = { ZeroMotion.crossFade() },
         label = "appRoot",
     ) { completed ->
-        if (completed) AppNavGraph(pageTransition) else WelcomeScreen()
+        if (!completed) {
+            WelcomeScreen()
+        } else when (startPage) {
+            StartPage.Native -> AppNavGraph(
+                pageTransition = pageTransition,
+                onOpenWeb = {
+                    Prefs.startPage = StartPage.Web
+                    startPage = StartPage.Web
+                },
+            )
+            StartPage.Web -> WebScreen(onSwitchToNative = {
+                Prefs.startPage = StartPage.Native
+                startPage = StartPage.Native
+            })
+        }
     }
 }
 
 @Composable
-private fun AppNavGraph(pageTransition: PageTransition) {
+private fun AppNavGraph(pageTransition: PageTransition, onOpenWeb: () -> Unit) {
     val controller = rememberNavController<AppRoute>(AppRoute.Main)
     ZeroNavHost(
         controller = controller,
@@ -63,6 +87,7 @@ private fun AppNavGraph(pageTransition: PageTransition) {
                 // Main stays composed under pushed pages; this tells it when it is covered.
                 isActive = controller.backStack.size == 1,
                 onNavigate = { route -> controller.pushUnique(route) },
+                onOpenWeb = onOpenWeb,
             )
         }
         // ---- AGH 自己的设置（对应网页端侧边栏），每个一个二级页 ----

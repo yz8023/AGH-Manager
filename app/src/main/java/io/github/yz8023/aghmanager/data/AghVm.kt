@@ -21,6 +21,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * App 打开后进哪个界面。
+ *
+ *  [Native] 现在的原生界面（Compose 控件直连 AGH 接口）
+ *  [Web]    AGH 自带的网页端，用 WebView 原样加载，不加任何样式
+ */
+enum class StartPage { Native, Web }
+
 /** 连接阶段。UI 靠它决定显示加载、错误页还是正常内容。 */
 enum class Conn {
     /** 还没开始（首帧） */
@@ -98,6 +106,11 @@ object Prefs {
         get() = p().getInt("last_hijack_port", 0)
         set(v) = p().edit().putInt("last_hijack_port", v).apply()
 
+    /** 启动后打开哪个页面 */
+    var startPage: StartPage
+        get() = StartPage.valueOf(p().getString("start_page", StartPage.Native.name) ?: StartPage.Native.name)
+        set(v) = p().edit().putString("start_page", v.name).apply()
+
     /** 引导页看没看过 */
     var welcomeDone: Boolean
         get() = p().getBoolean("welcome", false)
@@ -161,6 +174,10 @@ class AghVm : ViewModel() {
     /** 用户自定义过滤规则（一行一条）。和订阅列表同一个接口取回来。 */
     private val _userRules = MutableStateFlow<List<String>>(emptyList())
     val userRules: StateFlow<List<String>> = _userRules.asStateFlow()
+
+    /** 网页版要加载的根地址，连上之后才有值。 */
+    private val _webUrl = MutableStateFlow("")
+    val webUrl: StateFlow<String> = _webUrl.asStateFlow()
 
     /** AGH 进程在不在跑（root 探测才有，快路径下是 false 直到后台补探测）。 */
     private val _aghRunning = MutableStateFlow(false)
@@ -291,6 +308,7 @@ class AghVm : ViewModel() {
                     _hijackPort.value = Prefs.lastHijackPort
                     _busy.value = false
                     _conn.value = Conn.OK
+                    _webUrl.value = "http://127.0.0.1:$cached/"
                     _message.value = "已连接 127.0.0.1:$cached"
                     loadAll()
                     // 首屏已经出来了，再悄悄补一次 root 探测，
@@ -349,6 +367,7 @@ class AghVm : ViewModel() {
         Prefs.lastDnsPort = probe.dnsPort
         Prefs.lastHijackPort = probe.hijackPort
         _status.value = StatusInfo.parse(AghApi.obj("/control/status"))
+        _webUrl.value = "http://127.0.0.1:$port/"
         Conn.OK to "已连接 127.0.0.1:$port"
     } catch (e: Exception) {
         Conn.ERR to (e.message ?: "未知错误")
@@ -373,6 +392,7 @@ class AghVm : ViewModel() {
             if (probe.webPort > 0 && probe.webPort != AghApi.port) {
                 AghApi.port = probe.webPort
                 Prefs.lastPort = probe.webPort
+                _webUrl.value = "http://127.0.0.1:${probe.webPort}/"
                 withContext(Dispatchers.IO) {
                     runCatching { _status.value = StatusInfo.parse(AghApi.obj("/control/status")) }
                 }

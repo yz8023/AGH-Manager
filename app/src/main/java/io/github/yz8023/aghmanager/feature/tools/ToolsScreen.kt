@@ -27,6 +27,7 @@ import com.zeroui.kit.components.SettingIcons
 import com.zeroui.kit.components.SwitchPreference
 import com.zeroui.kit.components.Text
 import com.zeroui.kit.components.TextButton
+import com.zeroui.kit.components.TabRow
 import com.zeroui.kit.components.TextField
 import com.zeroui.kit.components.ArrowPreference
 import com.zeroui.kit.components.ZeroPageFrame
@@ -36,6 +37,7 @@ import io.github.yz8023.aghmanager.core.appViewModel
 import io.github.yz8023.aghmanager.data.AghVm
 import io.github.yz8023.aghmanager.data.Conn
 import io.github.yz8023.aghmanager.data.Prefs
+import io.github.yz8023.aghmanager.data.StartPage
 import io.github.yz8023.aghmanager.feature.agh.ActionRow
 import io.github.yz8023.aghmanager.feature.agh.AghCardModifier
 import io.github.yz8023.aghmanager.feature.agh.ConnBanner
@@ -62,6 +64,7 @@ import top.yukonga.miuix.kmp.icon.extended.Update
 fun ToolsScreen(
     bottomPadding: Dp,
     onNavigate: (AppRoute) -> Unit,
+    onOpenWeb: () -> Unit,
 ) {
     val vm = appViewModel { AghVm() }
     val conn by vm.conn.collectAsStateWithLifecycle()
@@ -170,6 +173,9 @@ fun ToolsScreen(
 
             item { CredentialCard(vm) }
 
+            // ---------------- 启动页面 ----------------
+            item { StartPageCard(onOpenWeb = onOpenWeb) }
+
             // ---------------- 应用设置（ZeroUI 原版） ----------------
             item { SectionTitle(stringResource(R.string.settings_app_section)) }
             item {
@@ -193,6 +199,51 @@ fun ToolsScreen(
             }
 
             item { Spacer(Modifier.height(8.dp)) }
+        }
+    }
+}
+
+/**
+ * 启动页面二选一：原生界面 / 网页版。
+ *
+ * 切到网页版会立刻跳过去（否则还得退出 App 再进才生效）。
+ */
+@Composable
+private fun StartPageCard(onOpenWeb: () -> Unit) {
+    var page by rememberSaveable { mutableStateOf(Prefs.startPage) }
+    Column {
+        SectionTitle(stringResource(R.string.settings_start_page))
+        Card(modifier = AghCardModifier) {
+            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+                TabRow(
+                    tabs = listOf(
+                        stringResource(R.string.start_page_native),
+                        stringResource(R.string.start_page_web),
+                    ),
+                    selectedTabIndex = page.ordinal,
+                    onTabSelected = { index ->
+                        val next = StartPage.entries[index]
+                        if (next != page) {
+                            page = next
+                            Prefs.startPage = next
+                            if (next == StartPage.Web) onOpenWeb()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = stringResource(
+                        if (page == StartPage.Web) {
+                            R.string.start_page_web_sub
+                        } else {
+                            R.string.start_page_native_sub
+                        },
+                    ),
+                    fontSize = 12.sp,
+                    color = ZeroTheme.colors.contentMuted,
+                )
+            }
         }
     }
 }

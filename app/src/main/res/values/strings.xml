@@ -527,4 +527,15 @@ aa:bb:cc:dd:ee:ff</string>
     <string name="logs_action_allowlist">加入白名单（撤销拦截并放行）</string>
     <string name="logs_action_unallowlist">移出白名单</string>
     <string name="logs_action_hint">拦截 = 加规则 ||域名^；撤销拦截 = 只删掉这条规则；加入白名单 = 删掉拦截规则并加上 @@||域名^（优先级最高）。</string>
+    <!-- v2.6 启动页面 / 网页版 -->
+    <string name="settings_start_page">启动页面</string>
+    <string name="settings_start_page_sub">选择打开 App 后进入哪个界面</string>
+    <string name="start_page_native">原生界面</string>
+    <string name="start_page_web">网页版</string>
+    <string name="start_page_native_sub">现在这套 Compose 界面，控件直连 AGH 接口</string>
+    <string name="start_page_web_sub">AGH 自带的网页端，原样加载，不加任何样式</string>
+    <string name="web_switch_native">切回原生</string>
+    <string name="web_loading_title">正在连接 AdGuardHome</string>
+    <string name="web_loading">正在连接…</string>
+    <string name="web_back_native">返回原生界面</string>
 </resources>

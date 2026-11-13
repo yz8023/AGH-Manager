@@ -139,6 +139,7 @@ private fun Modifier.retreatWhenCovered(
 fun MainScreen(
     isActive: Boolean,
     onNavigate: (AppRoute) -> Unit,
+    onOpenWeb: () -> Unit,
 ) {
     val context = LocalContext.current
     val controller = LocalAppController.current
@@ -202,7 +203,11 @@ fun MainScreen(
                 MainTab.Home -> HomeScreen(bottomPadding = padding, onNavigate = onNavigate)
                 MainTab.Filter -> FilterScreen(bottomPadding = padding)
                 MainTab.Logs -> LogsScreen(bottomPadding = padding)
-                MainTab.Settings -> ToolsScreen(bottomPadding = padding, onNavigate = onNavigate)
+                MainTab.Settings -> ToolsScreen(
+                    bottomPadding = padding,
+                    onNavigate = onNavigate,
+                    onOpenWeb = onOpenWeb,
+                )
                 null -> Unit
             }
         }
