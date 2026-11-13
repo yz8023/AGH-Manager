@@ -1,12 +1,128 @@
 # AGH 管理器（纯原生 Android 应用）
 
 用 Jetpack Compose 写的原生 App，直接调 AGH 自己的 `/control/*` REST 接口。
-**不是 WebView 套壳**，每个页面都是真正的 Android 控件。
+默认**不是 WebView 套壳**，每个页面都是真正的 Android 控件。
 
 - 包名 `io.github.yz8023.aghmanager`，minSdk 24（Android 7.0+），targetSdk 37
-- 产物 1.5 MB（R8 之后，单 dex）
+- 产物 **2.14 MB**（R8 之后，单 dex）
 - 需要 root，但**只用在两个地方**：读 AGH 端口、执行重启类操作。其余全走 HTTP
 - v2.3 起启动走「快路径」：先用上次记住的端口直接发一个 HTTP，命中就**完全不用拉起 root**
+- v2.6 起**启动页面可选**：原生界面（默认）／网页版（WebView 原样加载 AGH 网页端）
+
+## 启动页面：原生 / 网页版（v2.6）
+
+「管理 → 启动页面」两个选项，用 Segmented 控件切换：
+
+| 选项 | 是什么 |
+|------|--------|
+| **原生界面**（默认） | 现在这套 Compose 界面，控件直连 AGH 接口 |
+| **网页版** | AGH 自带的网页端，WebView 原样加载 |
+
+### 网页版的四条硬规矩
+
+需求原话是「直接套网页，不需要进行其他的样式」，所以：
+
+1. **不注入任何 CSS / JS，不改 DOM** —— 看到的完全是 AGH 自己的页面。
+2. **只放行本机**：`shouldOverrideUrlLoading` 里只有 `127.0.0.1` / `localhost`
+   留在 WebView，其余全部交系统浏览器。
+3. **鉴权走两条路**：初始请求带 `Authorization: Basic base64(user:pass)`；
+   AGH 若回 401，再由 `onReceivedHttpAuthRequest` → `handler.proceed(user, pass)` 应答。
+4. **唯一的「外来物」是右下角一颗「切回原生」小胶囊**。没有它进去就出不来 ——
+   返回键在网页里是后退，退到首页也还在网页里。
+
+返回键逻辑（`BackHandler`）：`canGoBack()` 为真就网页后退，退到头了才 `onExit()` 回原生。
+
+### 为什么网页版要放在导航图外面
+
+`AppRoot.kt` 里 WebView 那一支是**直接全屏渲染**的，没走 `ZeroNavHost`：
+
+```kotlin
+StartPage.Web -> WebScreen(onSwitchToNative = { ... })   // 不在导航图里
+```
+
+导航转场会把页面包进 `graphicsLayer`，WebView 在里面容易出现黑屏、
+内容模糊、触摸坐标偏移。放外面就没这些事，而且切换是瞬时的，不会有转场动画。
+
+### 改动清单
+
+| 文件 | 改了什么 |
+|---|---|
+| `feature/web/WebScreen.kt`（新增） | `WebScreen` / `AghWebView` / `WebLoadingCard` |
+| `data/AghVm.kt` | 新增 `webUrl` StateFlow；`Prefs.startPage` 字段 + `StartPage` 枚举 |
+| `AppRoot.kt` | 按 `Prefs.startPage` 分流，网页版放在导航图外 |
+| `MainScreen.kt` / `ToolsScreen.kt` | 透传 `onOpenWeb`；管理页新增「启动页面」卡 |
+
+## 安装包是怎么瘦下来的（v2.6）
+
+**2,724,367 B → 2,247,816 B，-17.5%。**
+
+先把 v2.5.0 的包拆开量了一遍（未压缩 4.78 MB），一眼就能看到钱花在哪：
+
+| 类别 | v2.5.0 | 判断 |
+|---|---|---|
+| `classes.dex` | 4145 KB | 主体，只能靠 R8 |
+| `resources.arsc` | 361 KB | **异常大** —— 全是没用的语言 |
+| `res/` | 196 KB | 其中 `glass_preview.jpg` 一张图就 188 KB |
+| `META-INF` | 83 KB | 法律文本 + kotlin 元数据 |
+| `lib/` | 36 KB | 4 个 ABI 的 `libandroidx.graphics.path.so`，动不了 |
+
+按「先捡零风险的大块」的顺序下手：
+
+| 做法 | 位置 | 省下 |
+|---|---|---|
+| `glass_preview.jpg` 1080×810 → **webp** 720×540（quality 72） | `res/drawable/` | 188 KB → 42 KB（**-146 KB**） |
+| `resourceConfigurations += listOf("zh", "zh-rCN")` | `app/build.gradle.kts` | material3 / miuix 自带七八十种语言的字符串全在 arsc 里白占地方，**arsc 361 KB → 62 KB** |
+| `packaging.resources.excludes` 剔 `/kotlin/**`、`META-INF` 的 LICENSE / NOTICE、`/*.md` 等 | `app/build.gradle.kts` | ~110 KB |
+| `compose.ui.tooling.preview` 由 `implementation` 改 `debugImplementation` | `app/build.gradle.kts` | 只是给预览用的，不该进 release |
+| `android.enableR8.fullMode=true` | `gradle.properties` | **dex 5038 KB → 4180 KB（-858 KB）** |
+
+瘦身前后（未压缩）：
+
+```
+classes.dex      4145 KB → 4180 KB   （新增网页版代码，净增 35 KB）
+resources.arsc    361 KB →   62 KB
+res/              196 KB →   50 KB
+META-INF           83 KB →   20 KB
+─────────────────────────────────────
+合计             4.78 MB → 4.35 MB
+```
+
+### ⚠️ R8 full mode 会撑爆 Gradle daemon
+
+这条单独拎出来，因为它**不是省体积的开关，是会在小内存机器上把构建搞挂的开关**。
+
+full mode 比兼容模式多内联、多合并类，峰值内存明显更高。在 2 GB 的机器上
+（就是本仓库的构建沙箱）它跑不完，报的是：
+
+```
+FAILURE: Build failed with an exception.
+* What went wrong:
+Gradle build daemon disappeared unexpectedly (it may have been killed or may have crashed)
+```
+
+看 `daemon-*.out.log` 会看到真正的原因 —— `The Daemon will expire after the build
+after running out of JVM Metaspace`，也就是 **Metaspace OOM**，不是堆 OOM，
+所以光加 `-Xmx` 没用。现在 `gradle.properties` 里是配套一起调的：
+
+```
+org.gradle.jvmargs=-Xmx1000m -XX:MaxMetaspaceSize=640m -XX:+UseSerialGC ...
+android.enableR8.fullMode=true
+```
+
+**两个必须一起改**。如果你在本机构建时遇到 daemon 消失，优先怀疑 full mode，
+要么把 `MaxMetaspaceSize` 放到 640m 以上，要么直接把 full mode 关掉
+（关掉的话 dex 会回到 5038 KB，包会变成 2.58 MB，仍然比 v2.5.0 小一点）。
+
+### 顺带：一个 AGP 的弃用告警
+
+`resourceConfigurations` 在 AGP 9 里已经标了 deprecated：
+
+```
+w: 'val resourceConfigurations: MutableSet<String>' is deprecated.
+   For language resource configurations in applications, use androidResources.localeFilters.
+```
+
+现在还能用，等 AGP 真把它移除时，改成 `androidResources { localeFilters += ... }` 即可。
 
 ## 「点一下就卡死」是怎么修的（v2.5）
 
@@ -199,6 +315,7 @@ android/
     │   ├── logs/LogsScreen.kt   # 日志：查询日志 / 运行日志
     │   ├── tools/ToolsScreen.kt # 设置：服务控制、网络急救、接口凭据
     │   ├── agh/AghCommon.kt     # 通用组件（统一走 ZeroTheme.colors）
+    │   ├── web/WebScreen.kt     # v2.6 网页版（WebView 原样加载，零样式注入）
     │   ├── welcome/             # 引导页（照抄 ZeroUI 的分页与动效）
     │   └── settings/            # 主题 / 应用设置 / 关于（ZeroUI 原版页面）
 ## 数据从哪来
@@ -224,8 +341,9 @@ android/
 | 日志 | 查询日志（域名 / 客户端 / 命中规则 / 放行或拦截）、运行日志、环境自检 | `/control/querylog?limit=N`、`/control/stats_reset`、`su -c tail` |
 | 设置 | 重启 AGH / 重启代理 / 更新规则 / 清缓存 / 重置统计、断网急救、接口凭据 | `/control/cache_clear`、`/control/stats_reset` + shell 操作 |
 
-「设置」页底部还有入口进 **应用设置**（主题、语言、导航栏、主页背景、关于、
-开源许可、贡献者）—— 这些是 ZeroUI 原版页面，原样保留。
+「设置」页还有 **启动页面**（原生 / 网页版，见上）和 **接口凭据** 两张卡，
+底部有入口进 **应用设置**（主题、语言、导航栏、主页背景、关于、开源许可、
+贡献者）—— 这些是 ZeroUI 原版页面，原样保留。
 
 AGH 的接口列表是从**模块里那个二进制**里翻出来的，不是照抄上游文档 ——
 上游 OpenAPI 里有的接口，这个魔改版不一定有。
