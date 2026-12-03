@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,11 +27,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -492,6 +498,42 @@ private fun RulesEditorSheet(
     onSave: (String) -> Unit,
 ) {
     var text by remember { mutableStateOf(TextFieldValue(initial)) }
+    var query by remember { mutableStateOf("") }
+    var hits by remember { mutableStateOf(emptyList<Int>()) }
+    var hitIndex by remember { mutableStateOf(0) }
+    var onHit by remember { mutableStateOf(false) }
+    val editorFocus = remember { FocusRequester() }
+
+    fun computeHits(src: String, q: String): List<Int> {
+        if (q.isEmpty()) return emptyList()
+        val res = ArrayList<Int>()
+        var i = src.indexOf(q, ignoreCase = true)
+        while (i >= 0) {
+            res.add(i)
+            i = src.indexOf(q, i + 1)
+        }
+        return res
+    }
+
+    // 源码结论：编辑框必须拿到焦点才会把选区滚动进视野（showCursor 依赖 focus，
+    // 获得焦点时会把当前选区 bringIntoView）。所以每次定位都先设选区再 requestFocus。
+    fun applyHit(h: List<Int>, idx: Int, q: String) {
+        if (h.isEmpty() || q.isEmpty()) return
+        val real = ((idx % h.size) + h.size) % h.size
+        hitIndex = real
+        onHit = true
+        val st = h[real]
+        text = text.copy(selection = TextRange(st, st + q.length))
+        editorFocus.requestFocus()
+    }
+
+    fun step(dir: Int) {
+        val h = computeHits(text.text, query)
+        hits = h
+        if (h.isEmpty()) return
+        applyHit(h, if (onHit) hitIndex + dir else hitIndex, query)
+    }
+
     ManagedBottomSheet(
         onDismiss = onDismiss,
         title = stringResource(R.string.filter_user_rules_title),
@@ -509,12 +551,62 @@ private fun RulesEditorSheet(
                 color = ZeroTheme.colors.contentMuted,
             )
             Spacer(Modifier.height(12.dp))
+            // 搜索行：输入即算命中，↑/↓（或回车）在命中之间切换定位
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextField(
+                    value = query,
+                    onValueChange = { q ->
+                        query = q
+                        val h = computeHits(text.text, q)
+                        hits = h
+                        hitIndex = 0
+                        onHit = false
+                        if (h.isNotEmpty()) {
+                            text = text.copy(selection = TextRange(h[0], h[0] + q.length))
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    label = stringResource(R.string.filter_rule_search),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { step(1) }),
+                    trailingIcon = if (hits.isEmpty()) {
+                        null
+                    } else {
+                        {
+                            Text(
+                                text = "${hitIndex + 1}/${hits.size}",
+                                fontSize = 12.sp,
+                                color = ZeroTheme.colors.contentMuted,
+                            )
+                        }
+                    },
+                )
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                    text = "↑",
+                    onClick = { step(-1) },
+                    enabled = hits.isNotEmpty(),
+                    minWidth = 46.dp,
+                )
+                TextButton(
+                    text = "↓",
+                    onClick = { step(1) },
+                    enabled = hits.isNotEmpty(),
+                    minWidth = 46.dp,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
             TextField(
                 value = text,
                 onValueChange = { text = it },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 220.dp, max = 380.dp),
+                    .heightIn(min = 220.dp, max = 380.dp)
+                    .focusRequester(editorFocus),
                 textStyle = TextStyle(
                     fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace,

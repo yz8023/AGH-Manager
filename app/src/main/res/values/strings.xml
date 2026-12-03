@@ -540,6 +540,7 @@ aa:bb:cc:dd:ee:ff</string>
     <string name="filter_safesearch">安全搜索</string>
     <string name="filter_safesearch_sub">搜索结果强制安全，可按引擎单独控制</string>
     <string name="filter_safesearch_engines">按引擎控制</string>
+    <string name="filter_rule_search">搜索规则（回车或 ↑↓ 定位）</string>
     <!-- v2.6 启动页面 / 网页版 -->
     <string name="settings_start_page">启动页面</string>
     <string name="settings_start_page_sub">选择打开 App 后进入哪个界面</string>

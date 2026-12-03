@@ -143,13 +143,13 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
         }
     }
 
-    // 顶部条高度 = 状态栏 + 32dp 留白：这个数值会注入页面（body 顶部内边距），
-    // 让「界面整体下移」避开状态栏；状态栏透明压在页面自己的背景上。
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    // 热区高度 = 系统状态栏本身，不多占一像素（用户要求「跟手机自带状态栏一样高」）。
-    // 注入页面的是 CSS 像素（≈dp）；不能用设备像素，会被 WebView 按 density 放大两三倍。
-    val stripHeight = statusTop
-    val topInsetCssPx = stripHeight.value.roundToInt()
+    // 视觉：注入页面的 body 顶部内边距 = 系统状态栏本身（页面与状态栏齐平，不留多余白）。
+    // 注入必须用 CSS 像素（≈dp）；用设备像素会被 WebView 按 density 放大两三倍。
+    val topInsetCssPx = statusTop.value.roundToInt()
+    // 交互热区：系统状态栏的窗口会吃掉自己区域的触摸，只盖状态栏的话双击永远收不到 ——
+    // 必须往下多伸 24dp（透明、不影响页面视觉），双击这块 = 切回原生。
+    val stripHeight = statusTop + 24.dp
 
     // 超时兜底：20 秒没走完 onPageFinished 就报错，免得白屏一直转。
     LaunchedEffect(url, pageState) {

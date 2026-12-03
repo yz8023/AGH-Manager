@@ -194,7 +194,6 @@ fun LogsScreen(bottomPadding: Dp) {
                                             value = stats.numDnsQueries,
                                             fontSize = 26.sp,
                                             fontWeight = FontWeight.Bold,
-                                            compact = true,
                                         )
                                         Text(
                                             text = stringResource(R.string.logs_stat_queries),
@@ -208,7 +207,6 @@ fun LogsScreen(bottomPadding: Dp) {
                                             fontSize = 26.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = ZeroTheme.colors.danger,
-                                            compact = true,
                                         )
                                         Text(
                                             text = stringResource(R.string.logs_stat_blocked),
