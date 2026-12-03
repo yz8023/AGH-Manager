@@ -1,5 +1,6 @@
 package io.github.yz8023.aghmanager.data
 
+import java.util.TimeZone
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -106,6 +107,42 @@ data class StatsInfo(
 }
 
 /** GET /control/querylog 里的一条 */
+/** ISO-8601 → 设备本地 HH:mm:ss；解析不了的格式原样截短，绝不崩。 */
+private fun shortLocalTime(raw: String): String {
+    if (raw.isBlank()) return ""
+    val t = raw.indexOf('T')
+    if (t < 0) {
+        val sp = raw.indexOf(' ')
+        return if (sp >= 0 && raw.length >= sp + 9) raw.substring(sp + 1, sp + 9) else raw.take(8)
+    }
+    val body = raw.substring(t + 1)
+    if (body.length < 8) return body
+    var h = body.substring(0, 2).toIntOrNull() ?: return body.take(8)
+    var m = body.substring(3, 5).toIntOrNull() ?: return body.take(8)
+    val sSec = body.substring(6, 8).toIntOrNull() ?: return body.take(8)
+    // 时区后缀：Z = UTC；±HH:MM；没有后缀按本地时间处理（AGH 与设备同机）
+    var srcOffMin: Int? = null
+    if (body.length > 8) {
+        when (body[8]) {
+            'Z', 'z' -> srcOffMin = 0
+            '+', '-' -> if (body.length >= 11) {
+                val sign = if (body[8] == '-') -1 else 1
+                val oh = body.substring(9, 11).toIntOrNull()
+                val om = if (body.length >= 14) body.substring(12, 14).toIntOrNull() else null
+                if (oh != null) srcOffMin = sign * (oh * 60 + (om ?: 0))
+            }
+        }
+    }
+    if (srcOffMin != null) {
+        val devOffMin = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+        var total = h * 3600 + m * 60 + sSec + (devOffMin - srcOffMin) * 60
+        total = ((total % 86400) + 86400) % 86400
+        h = total / 3600
+        m = (total % 3600) / 60
+    }
+    return "%02d:%02d:%02d".format(h, m, sSec)
+}
+
 data class QueryLogEntry(
     val time: String = "",
     val domain: String = "",
@@ -130,6 +167,13 @@ data class QueryLogEntry(
      * NotFilteredError …）。所以判断前缀就够了，而且必须区分大小写。
      */
     val blocked: Boolean get() = reason.startsWith("Filtered")
+
+    /**
+     * 列表卡片直接显示的时间（本地 HH:mm:ss）。
+     * AGH 的 time 是 ISO-8601 带时区（如 2018-11-26T00:02:41+03:00），
+     * minSdk 24 用不了 java.time，手写换算成设备本地时间。
+     */
+    val displayTime: String get() = shortLocalTime(time)
 
     companion object {
         fun parse(o: JSONObject): QueryLogEntry {

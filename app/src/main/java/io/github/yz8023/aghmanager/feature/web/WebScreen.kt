@@ -127,9 +127,16 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
     LaunchedEffect(url) {
         if (url.isBlank()) {
             readyUrl = ""
+            pageState = PageState.Idle
         } else {
-            withContext(Dispatchers.IO) { AghApi.syncWebTheme(isDark) }
+            // 立刻开页：以前先等主题同步再给 readyUrl —— AGH 卡住时 WebView 压根不组合，
+            // 没有进度条也没有错误卡，整屏就是一片空白。现在页面先起
+            // （Loading 立即生效：顶部进度条 + 20 秒超时错误卡都会兜底），
+            // 主题写完若页面已经加载完，再 reload 一次让新配色生效。
+            pageState = PageState.Loading
             readyUrl = url
+            withContext(Dispatchers.IO) { AghApi.syncWebTheme(isDark) }
+            if (pageState is PageState.Ok) webViewRef?.reload()
         }
     }
     // 页面开着时切了深浅色：写完 profile 重载一次让新主题生效

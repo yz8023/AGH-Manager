@@ -436,6 +436,13 @@ private fun QueryLogCard(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    // 时间直接摆在卡片上，不用点进详情才能看
+                    Text(
+                        text = entry.displayTime,
+                        fontSize = 12.sp,
+                        color = ZeroTheme.colors.contentMuted,
+                        maxLines = 1,
+                    )
                     Text(
                         text = entry.client,
                         modifier = Modifier.weight(1f),
