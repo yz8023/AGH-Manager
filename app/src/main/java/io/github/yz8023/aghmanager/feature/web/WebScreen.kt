@@ -22,12 +22,9 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,15 +32,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,15 +50,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,20 +68,22 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zeroui.kit.components.Card
 import com.zeroui.kit.components.Text
 import com.zeroui.kit.components.TextButton
+import com.zeroui.kit.theme.LocalIsDark
 import com.zeroui.kit.theme.ZeroTheme
 import io.github.yz8023.aghmanager.R
 import io.github.yz8023.aghmanager.core.appViewModel
+import io.github.yz8023.aghmanager.data.AghApi
 import io.github.yz8023.aghmanager.data.AghVm
 import io.github.yz8023.aghmanager.data.Conn
 import io.github.yz8023.aghmanager.data.Prefs
 import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
 import io.github.yz8023.aghmanager.feature.agh.connLabel
-import com.zeroui.kit.components.Icon
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Back
 
 /** 网页加载状态：驱动顶部进度条和错误遮罩。 */
 private sealed interface PageState {
@@ -119,6 +120,35 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     LaunchedEffect(Unit) { vm.detect(quiet = true) }
+
+    // 深浅色控制网页版：AGH 的主题存在 profile.theme（v0.107.55+）。
+    // 加载前先把 App 当前深浅色写进去，开页即是想要的配色；老版本没这接口就静默回落。
+    val isDark = LocalIsDark.current
+    var readyUrl by remember { mutableStateOf("") }
+    LaunchedEffect(url) {
+        if (url.isBlank()) {
+            readyUrl = ""
+        } else {
+            withContext(Dispatchers.IO) { AghApi.syncWebTheme(isDark) }
+            readyUrl = url
+        }
+    }
+    // 页面开着时切了深浅色：写完 profile 重载一次让新主题生效
+    var appliedDark by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(isDark) {
+        val prev = appliedDark
+        appliedDark = isDark
+        if (prev != null && prev != isDark && readyUrl.isNotBlank()) {
+            withContext(Dispatchers.IO) { AghApi.syncWebTheme(isDark) }
+            webViewRef?.reload()
+        }
+    }
+
+    // 顶部条高度 = 状态栏 + 32dp 留白：这个数值会注入页面（body 顶部内边距），
+    // 让「界面整体下移」避开状态栏；状态栏透明压在页面自己的背景上。
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val stripHeight = statusTop + 32.dp
+    val topInsetPx = with(LocalDensity.current) { stripHeight.toPx() }.roundToInt()
 
     // 超时兜底：20 秒没走完 onPageFinished 就报错，免得白屏一直转。
     LaunchedEffect(url, pageState) {
@@ -164,13 +194,13 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
             }
         }
 
-        // WebView 拿到 url 就常驻
-        if (url.isNotBlank()) {
+        // WebView 拿到 url 就常驻（等主题写完再给 readyUrl，开页即正确配色）
+        if (readyUrl.isNotBlank()) {
             AghWebView(
-                url = url,
+                url = readyUrl,
                 user = Prefs.user,
                 pass = Prefs.pass,
-                onExit = onSwitchToNative,
+                topInsetPx = topInsetPx,
                 onState = { state ->
                     when (state) {
                         is PageState.Loading -> {
@@ -189,71 +219,45 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
                 onAttach = { webViewRef = it },
                 modifier = Modifier
                     .fillMaxSize()
-                    // 整页下移避开状态栏：AGH 网页左上角的设置按钮之前被状态栏压住点不到
-                    .windowInsetsPadding(WindowInsets.safeDrawing),
+                    // 顶部不加 padding —— 页面自己下移（注入 body padding），
+                    // 状态栏区域露出的是页面背景；底部/横屏挖孔留 inset，免得手势条压住表单按钮
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .windowInsetsPadding(WindowInsets.displayCutout),
             )
         }
 
-        // 顶部细进度条：只在加载中出现
-        val barAlpha by animateFloatAsState(
-            targetValue = if (pageState is PageState.Loading) 1f else 0f,
-            label = "webProgressAlpha",
-        )
-        if (barAlpha > 0.01f && url.isNotBlank()) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    // 进度条也移到状态栏之下，贴着系统栏后面看不见
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .background(ZeroTheme.colors.card.copy(alpha = 0.55f)),
-            ) {
+        // 顶部区域：状态栏透明压在页面上沿（页面已通过注入的 body padding 让出同高区域，
+        // 所以这里不会挡住任何可点内容）。双击这块「状态栏正下方的留白」= 切回原生；
+        // 加载进度条挂在这条的下沿。
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(stripHeight)
+                .pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = { onSwitchToNative() })
+                },
+        ) {
+            val barAlpha by animateFloatAsState(
+                targetValue = if (pageState is PageState.Loading) 1f else 0f,
+                label = "webProgressAlpha",
+            )
+            if (barAlpha > 0.01f && readyUrl.isNotBlank()) {
                 Box(
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth((pageProgress.coerceIn(0, 100)) / 100f)
-                        .background(ZeroTheme.colors.accent.copy(alpha = barAlpha)),
-                )
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(ZeroTheme.colors.card.copy(alpha = 0.55f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth((pageProgress.coerceIn(0, 100)) / 100f)
+                            .background(ZeroTheme.colors.accent.copy(alpha = barAlpha)),
+                    )
+                }
             }
-        }
-
-        // 右下角悬浮：切回原生。网页里没有返回入口，没有它进去就出不来。
-        // 图标 + 描边让它在任何网页底色上都清晰可辨。
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                // 手势条 / 三键导航之上再留 28dp，悬浮胶囊不被导航条压住
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(end = 16.dp, bottom = 28.dp)
-                .clip(RoundedCornerShape(50))
-                .background(ZeroTheme.colors.card.copy(alpha = 0.94f))
-                .border(
-                    width = 1.dp,
-                    color = ZeroTheme.colors.outline.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(50),
-                )
-                .clickable(
-                    indication = null,
-                    interactionSource = remember { MutableInteractionSource() },
-                    onClick = onSwitchToNative,
-                )
-                .padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = MiuixIcons.Back,
-                contentDescription = null,
-                tint = ZeroTheme.colors.accent,
-                modifier = Modifier.size(15.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = stringResource(R.string.web_switch_native),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = ZeroTheme.colors.content,
-            )
         }
 
         SnackbarHost(
@@ -415,7 +419,7 @@ private fun AghWebView(
     url: String,
     user: String,
     pass: String,
-    onExit: () -> Unit,
+    topInsetPx: Int,
     onState: (PageState) -> Unit,
     onProgress: (Int) -> Unit,
     onAttach: (WebView?) -> Unit,
@@ -424,6 +428,8 @@ private fun AghWebView(
     var webView by remember { mutableStateOf<WebView?>(null) }
     var loadedKey by remember { mutableStateOf("") }
     val context = LocalContext.current
+    // webViewClient 在 factory 里只建一次，用 updated state 保证拿到的是最新值
+    val topPx = rememberUpdatedState(topInsetPx)
 
     AndroidView(
         factory = { ctx ->
@@ -460,10 +466,12 @@ private fun AghWebView(
 
                     override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                         onState(PageState.Loading)
+                        view?.let { injectSafeTop(it, topPx.value) }
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         onState(PageState.Ok)
+                        view?.let { injectSafeTop(it, topPx.value) }
                     }
 
                     override fun onReceivedError(
@@ -525,6 +533,28 @@ private fun AghWebView(
 
     BackHandler(enabled = webView != null) {
         val wv = webView
-        if (wv?.canGoBack() == true) wv.goBack() else onExit()
+        // 网页版是独立一套：根页返回 = 退到后台，不借此直接切回原生
+        //（切回原生走「双击顶部状态栏区域」）
+        if (wv?.canGoBack() == true) {
+            wv.goBack()
+        } else {
+            (context as? android.app.Activity)?.moveTaskToBack(true)
+        }
     }
+}
+
+/**
+ * 把页面整体往下挪出状态栏：给 body 注入顶部内边距。
+ *
+ * AGH 的页头是普通流式布局（position: relative），body 一加 padding，
+ * 设置按钮就落到状态栏下面、完全可点；状态栏区域露出的是页面自己的背景 ——
+ * 看起来就是「透明状态栏压在网页上」，而不是单独一条纯色。
+ */
+private fun injectSafeTop(view: WebView, px: Int) {
+    view.evaluateJavascript(
+        "(function(){var id='aghm-safe-top';var s=document.getElementById(id);" +
+            "if(!s){s=document.createElement('style');s.id=id;document.documentElement.appendChild(s);}" +
+            "s.textContent='body{padding-top:" + px + "px!important}';})()",
+        null,
+    )
 }

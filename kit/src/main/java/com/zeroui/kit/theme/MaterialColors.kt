@@ -48,6 +48,16 @@ internal fun rememberMaterialColorScheme(
     }
 }
 
+/**
+ * 动态取色开启时的页面背景（Material You 的微 tint）；未开启返回 null，
+ * 由调用方回落到自己的默认背景。主界面用它让背景跟着取色一起变，不再是死白。
+ */
+@Composable
+fun rememberDynamicPageBackground(dark: Boolean, enabled: Boolean): Color? {
+    if (!enabled) return null
+    return rememberMaterialColorScheme(dark, true, 0, PaletteStyle.TonalSpot).background
+}
+
 /** Generates a Material color scheme from [seed]. */
 internal fun colorSchemeFromSeed(seed: Int, style: PaletteStyle, dark: Boolean): ColorScheme {
     // The 2025 spec only defines these four variants.

@@ -48,7 +48,7 @@ private val SuccessDark = Color(0xFF5BD17F)
 
 /** Maps the active style's color scheme to [ZeroColors]. */
 @Composable
-internal fun resolveColors(style: UiStyle, dark: Boolean): ZeroColors {
+internal fun resolveColors(style: UiStyle, dark: Boolean, dynamicColor: Boolean = false): ZeroColors {
     val success = if (dark) SuccessDark else SuccessLight
     if (style == UiStyle.Material) {
         val scheme = MaterialTheme.colorScheme
@@ -69,7 +69,12 @@ internal fun resolveColors(style: UiStyle, dark: Boolean): ZeroColors {
     }
     val scheme = MiuixTheme.colorScheme
     return ZeroColors(
-        page = scheme.surface,
+        page = if (dynamicColor) {
+            // 动态取色：页面背景换成 Material You 微 tint，而不是固定色
+            rememberMaterialColorScheme(dark, true, 0, PaletteStyle.TonalSpot).background
+        } else {
+            scheme.surface
+        },
         card = scheme.surfaceContainer,
         content = scheme.onSurface,
         contentMuted = scheme.onSurfaceVariantSummary,

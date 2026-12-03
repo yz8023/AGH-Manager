@@ -82,6 +82,23 @@ object AghApi {
     fun arr(path: String): JSONArray = JSONArray(get(path))
 
     /**
+     * 把 AGH 网页端的主题跟 App 的深浅色对齐（v0.107.55+ 的 profile.theme）。
+     * AGH 网页开页时读 profile.theme：dark/light/auto。写成 App 当前的深浅色，
+     * 网页版就完全受 App 的深浅色开关控制；老版本没这个接口时静默失败，
+     * 网页端回落到跟随系统深浅色。
+     */
+    fun syncWebTheme(dark: Boolean) {
+        if (port <= 0) return
+        runCatching {
+            val profile = obj("/control/profile")
+            val update = JSONObject()
+                .put("theme", if (dark) "dark" else "light")
+                .put("language", profile.optString("language"))
+            put("/control/profile/update", update)
+        }
+    }
+
+    /**
      * 拿一个候选端口去试 /control/status，通了就把响应体带回来，不通返回 null。
      *
      * 启动快路径用：AGH 每次开机都会换随机端口，但绝大多数情况下跟上一次是一样的。

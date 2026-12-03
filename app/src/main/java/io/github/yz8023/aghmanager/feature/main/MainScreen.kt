@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
@@ -46,6 +45,9 @@ import com.zeroui.kit.glass.LocalPageBackground
 import com.zeroui.kit.glass.frostedGlass
 import com.zeroui.kit.glass.isLiquidGlassSupported
 import com.zeroui.kit.glass.liquidSource
+import com.zeroui.kit.theme.LocalIsDark
+import com.zeroui.kit.theme.rememberDynamicPageBackground
+import io.github.yz8023.aghmanager.feature.settings.LocalMonetEnabled
 import com.zeroui.kit.glass.rememberBlurBackdrop
 import com.zeroui.kit.glass.rememberLiquidBackdrop
 import com.zeroui.kit.glass.rememberSquircleShape
@@ -97,8 +99,9 @@ private val NavBottomPadding = 96.dp
 private val DockedNavBottomPadding = NavigationBarDefaults.ItemHeight
 private val MaterialNavBottomPadding = 80.dp
 private val RailMinWidth = 600.dp
-private val NavGlassWidth = 200.dp
-private val NavGlassHeight = 56.dp
+// liquid glass dock：拉通到左右只留 16dp（原来固定 200dp，按钮挤成一小团点不到），
+// 高度也从 56 加到 64，指头落得上去；按钮间距由等分槽位自然撑开。
+private val NavGlassHeight = 64.dp
 private val LiquidNavBottomGap = 28.dp
 private const val NavRetreatSpan = 0.6f
 
@@ -186,7 +189,13 @@ fun MainScreen(
     }
 
     val material = isMaterial()
-    val background = if (material) Material.colorScheme.surfaceContainer else MiuixTheme.colorScheme.background
+    // 动态取色开启时，背景跟壁纸色一起变（Material You 微 tint），不再是固定白
+    val monetBackground = rememberDynamicPageBackground(LocalIsDark.current, LocalMonetEnabled.current)
+    val background = when {
+        material -> Material.colorScheme.surfaceContainer
+        monetBackground != null -> monetBackground
+        else -> MiuixTheme.colorScheme.background
+    }
 
     val tabs: @Composable (bottomPadding: Dp) -> Unit = { padding ->
         HorizontalPager(
@@ -338,7 +347,7 @@ fun MainScreen(
                             onTabSelected = goToTab,
                             backdrop = liquidBackdrop,
                             tabsCount = visibleTabs.size,
-                            modifier = Modifier.width(NavGlassWidth),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                             barHeight = NavGlassHeight,
                             intensity = intensity,
                         ) {

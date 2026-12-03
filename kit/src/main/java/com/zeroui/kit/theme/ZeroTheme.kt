@@ -162,7 +162,7 @@ fun ZeroTheme(
                 // Previews and screenshot tests have no activity to supply one.
                 val dispatcherOwner = LocalNavigationEventDispatcherOwner.current
                     ?: rememberNavigationEventDispatcherOwner(parent = null)
-                val colors = resolveColors(style, dark)
+                val colors = resolveColors(style, dark, settings.dynamicColor)
                 val typography = resolveTypography(style)
                 CompositionLocalProvider(
                     LocalNavigationEventDispatcherOwner provides dispatcherOwner,

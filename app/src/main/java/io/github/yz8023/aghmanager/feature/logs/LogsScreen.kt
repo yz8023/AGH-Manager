@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +30,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -143,12 +146,18 @@ fun LogsScreen(bottomPadding: Dp) {
                         )
                     }
                     item {
-                        Text(
-                            text = stringResource(R.string.logs_count, shown.size),
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                            fontSize = 12.sp,
-                            color = ZeroTheme.colors.contentMuted,
-                        )
+                        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                            Text(
+                                text = stringResource(R.string.logs_count, shown.size),
+                                fontSize = 12.sp,
+                                color = ZeroTheme.colors.contentMuted,
+                            )
+                            Text(
+                                text = stringResource(R.string.logs_tap_hint),
+                                fontSize = 12.sp,
+                                color = ZeroTheme.colors.contentMuted,
+                            )
+                        }
                     }
                     if (shown.isEmpty()) {
                         item {
@@ -196,12 +205,30 @@ fun LogsScreen(bottomPadding: Dp) {
                     item { SectionTitle(stringResource(R.string.logs_runtime_sub)) }
                     item {
                         Card(modifier = AghCardModifier) {
-                            Text(
-                                text = lastLog.ifBlank { stringResource(R.string.logs_empty) },
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
-                                fontSize = 12.sp,
-                                color = ZeroTheme.colors.content,
-                            )
+                            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+                                val logLines = lastLog.ifBlank { stringResource(R.string.logs_empty) }
+                                    .lineSequence()
+                                    .toList()
+                                logLines.forEach { line ->
+                                    val lower = line.lowercase()
+                                    val lineColor = when {
+                                        "[error]" in lower || "[fatal]" in lower ->
+                                            ZeroTheme.colors.danger
+                                        "[warning]" in lower || "[warn]" in lower ->
+                                            ZeroTheme.colors.accent
+                                        else -> ZeroTheme.colors.contentMuted
+                                    }
+                                    Text(
+                                        text = line,
+                                        style = TextStyle(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp,
+                                        ),
+                                        color = lineColor,
+                                    )
+                                }
+                            }
                         }
                     }
                     item {
@@ -253,7 +280,8 @@ private fun QueryLogCard(
 ) {
     val blocked = entry.blocked
     val accent = if (blocked) ZeroTheme.colors.danger else ZeroTheme.colors.success
-    Card(modifier = modifier) {
+    // 整条可点：点开详情抽屉做拦截 / 放行 / 加白（之前 onClick 没接上，点了没反应）
+    Card(modifier = modifier.clickable(onClick = onClick)) {
         Row(modifier = Modifier.fillMaxWidth()) {
             // 左侧一条状态色条，扫一眼就能分出拦截 / 放行
             // （之前只有尺寸没有颜色，色条不可见 —— 补上 background 才生效）
