@@ -99,6 +99,35 @@ object AghApi {
     }
 
     /**
+     * 网页版专用：用账号密码换会话 cookie（POST /control/login，200 响应带 Set-Cookie）。
+     *
+     * 为什么必须有这一步（v2.8.5 诊断卡 + 本地 AGH v1.0.1 + 无头浏览器实测）：
+     * AGH 的 /main.js、/main.css 等关键资源**只认会话 cookie**。旧做法只在 loadUrl 的
+     * 主文档请求上带 Authorization——index.html 空壳骗到手了，资源全部 401，JS 压根没执行，
+     * 整页白屏。先登录拿到 cookie，才是浏览器的正常流程。
+     * 失败返回 null：调用方不带 Basic 直接开页，最坏落到 AGH 自己的登录页，绝不白屏。
+     */
+    fun webLoginCookie(): String? {
+        if (port <= 0) return null
+        return runCatching {
+            val body = JSONObject().put("name", user).put("password", pass).toString()
+            val conn = (URL(endpoint() + "/control/login").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1_500
+                readTimeout = 1_500
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+                outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val cookie = conn.getHeaderField("Set-Cookie")
+            conn.disconnect()
+            if (code in 200..299) cookie else null
+        }.getOrDefault(null)
+    }
+
+    /**
      * 拿一个候选端口去试 /control/status，通了就把响应体带回来，不通返回 null。
      *
      * 启动快路径用：AGH 每次开机都会换随机端口，但绝大多数情况下跟上一次是一样的。

@@ -7,6 +7,7 @@ import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.HttpAuthHandler
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
@@ -128,6 +129,8 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
     // 页面脚本报错（onConsoleMessage 收集）：白屏时随错误卡一起展示，下一次反馈直接可定位
     var lastJsLog by remember { mutableStateOf("") }
     val webScope = rememberCoroutineScope()
+    // 主文档的 Authorization：只有拿到会话 cookie 后才附带（见 LaunchedEffect(url)）
+    var webAuthHeader by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) { vm.detect(quiet = true) }
 
@@ -138,13 +141,30 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
     LaunchedEffect(url) {
         if (url.isBlank()) {
             readyUrl = ""
+            webAuthHeader = null
             pageState = PageState.Idle
         } else {
-            // 立刻开页：以前先等主题同步再给 readyUrl —— AGH 卡住时 WebView 压根不组合，
-            // 没有进度条也没有错误卡，整屏就是一片空白。现在页面先起
-            // （Loading 立即生效：顶部进度条 + 20 秒超时错误卡都会兜底），
-            // 主题写完若页面已经加载完，再 reload 一次让新配色生效。
+            // Loading 先生效（顶部扫光条 + 20 秒超时看门狗立刻开始兜底），
+            // 再用账号密码换会话 cookie —— AGH 的 /main.js、/main.css 只认会话：
+            // 光给主文档带 Basic 会拿到 index 空壳、资源全 401、JS 没执行 → 白屏
+            // （v2.8.5 诊断卡 + 本地 AGH v1.0.1 无头浏览器复现实锤）。
+            // 登录是本机请求典型 <100ms，1.5s 超时封顶，进度条全程可见。
             pageState = PageState.Loading
+            val cookie = withContext(Dispatchers.IO) { AghApi.webLoginCookie() }
+            val basic = "Basic " + Base64.encodeToString(
+                (Prefs.user + ":" + Prefs.pass).toByteArray(Charsets.UTF_8),
+                Base64.NO_WRAP,
+            )
+            if (cookie != null) {
+                // 会话 cookie（页面内所有请求都带）+ 主文档 Basic（兜代理场景）双保险
+                CookieManager.getInstance().setCookie(url, cookie)
+                CookieManager.getInstance().flush()
+                webAuthHeader = basic
+            } else {
+                // 换不到会话（密码错/被限流/版本差异）：不带 Basic 直接开页 ——
+                // 服务端会302到 AGH 自己的登录页，可见可操作，绝不再是无声白屏。
+                webAuthHeader = null
+            }
             readyUrl = url
             withContext(Dispatchers.IO) { AghApi.syncWebTheme(isDark) }
             if (pageState is PageState.Ok) webViewRef?.reload()
@@ -205,6 +225,7 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
                 url = readyUrl,
                 user = Prefs.user,
                 pass = Prefs.pass,
+                authHeader = webAuthHeader,
                 topInsetCssPx = topInsetCssPx,
                 onState = { state ->
                     when (state) {
@@ -492,8 +513,10 @@ private fun WebErrorCard(
 /**
  * AGH 的网页端。
  *
- * 鉴权两条入口都给上：初始请求带 Authorization 头；
- * AGH 若回 401，[onReceivedHttpAuthRequest] 再用同一套账号密码应答。
+ * 鉴权两层：
+ *  - 会话 cookie（App 先调 /control/login 换到，页面内所有请求都带）——主通道；
+ *  - 主文档的 Authorization 头只在拿到会话后附带（双保险，兜反代场景）；
+ *  - AGH 若回 401 挑战，[onReceivedHttpAuthRequest] 再用同一套账号密码应答。
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -501,6 +524,7 @@ private fun AghWebView(
     url: String,
     user: String,
     pass: String,
+    authHeader: String?,
     topInsetCssPx: Int,
     onState: (PageState) -> Unit,
     onProgress: (Int) -> Unit,
@@ -617,15 +641,16 @@ private fun AghWebView(
         update = { view ->
             webView = view
             onAttach(view)
-            val key = url + " " + user + " " + pass
+            val key = url + " " + (authHeader ?: "") + " " + user + " " + pass
             if (key != loadedKey) {
                 loadedKey = key
                 onState(PageState.Loading)
-                val basic = "Basic " + Base64.encodeToString(
-                    (user + ":" + pass).toByteArray(Charsets.UTF_8),
-                    Base64.NO_WRAP,
-                )
-                view.loadUrl(url, mapOf("Authorization" to basic))
+                if (authHeader != null) {
+                    view.loadUrl(url, mapOf("Authorization" to authHeader))
+                } else {
+                    // 不带 Basic：宁可让服务端302到登录页，也不制造「空壳+资源401」白屏
+                    view.loadUrl(url)
+                }
             }
         },
         onRelease = { view ->
