@@ -7,6 +7,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import com.materialkolor.dynamiccolor.ColorSpec
 import com.materialkolor.hct.Hct
@@ -55,7 +56,10 @@ internal fun rememberMaterialColorScheme(
 @Composable
 fun rememberDynamicPageBackground(dark: Boolean, enabled: Boolean): Color? {
     if (!enabled) return null
-    return rememberMaterialColorScheme(dark, true, 0, PaletteStyle.TonalSpot).background
+    val scheme = rememberMaterialColorScheme(dark, true, 0, PaletteStyle.TonalSpot)
+    // Material You 的 background 本身就几乎是白的（#FEF7FF），直接用看不出变化；
+    // 往 primary 拉一档，让背景明显跟着壁纸色走，同时保持可读性。
+    return lerp(scheme.background, scheme.primary, if (dark) 0.10f else 0.12f)
 }
 
 /** Generates a Material color scheme from [seed]. */

@@ -69,12 +69,8 @@ internal fun resolveColors(style: UiStyle, dark: Boolean, dynamicColor: Boolean 
     }
     val scheme = MiuixTheme.colorScheme
     return ZeroColors(
-        page = if (dynamicColor) {
-            // 动态取色：页面背景换成 Material You 微 tint，而不是固定色
-            rememberMaterialColorScheme(dark, true, 0, PaletteStyle.TonalSpot).background
-        } else {
-            scheme.surface
-        },
+        // 动态取色：页面背景换成跟着壁纸走的 tint（见 rememberDynamicPageBackground）
+        page = rememberDynamicPageBackground(dark, dynamicColor) ?: scheme.surface,
         card = scheme.surfaceContainer,
         content = scheme.onSurface,
         contentMuted = scheme.onSurfaceVariantSummary,

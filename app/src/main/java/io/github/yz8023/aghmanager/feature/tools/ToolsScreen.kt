@@ -3,6 +3,7 @@ package io.github.yz8023.aghmanager.feature.tools
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -40,6 +41,7 @@ import io.github.yz8023.aghmanager.data.Prefs
 import io.github.yz8023.aghmanager.data.StartPage
 import io.github.yz8023.aghmanager.feature.agh.ActionRow
 import io.github.yz8023.aghmanager.feature.agh.AghCardModifier
+import io.github.yz8023.aghmanager.feature.agh.itemEntrance
 import io.github.yz8023.aghmanager.feature.agh.ConnBanner
 import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
 import io.github.yz8023.aghmanager.feature.agh.aghContentPadding
@@ -89,9 +91,9 @@ fun ToolsScreen(
             }
 
             // ---------------- AGH 设置（对应网页端侧边栏 Settings） ----------------
-            item { SectionTitle(stringResource(R.string.manage_general)) }
+            item { SectionTitle(stringResource(R.string.manage_general), Modifier.itemEntrance(1)) }
             item {
-                ListCard(AghCardModifier) {
+                ListCard(AghCardModifier.itemEntrance(2)) {
                     ArrowPreference(
                         title = stringResource(R.string.manage_general),
                         summary = stringResource(R.string.manage_general_sub),
@@ -108,9 +110,9 @@ fun ToolsScreen(
             }
 
             // ---------------- 客户端 / 重写 / 访问控制 ----------------
-            item { SectionTitle(stringResource(R.string.manage_clients)) }
+            item { SectionTitle(stringResource(R.string.manage_clients), Modifier.itemEntrance(3)) }
             item {
-                ListCard(AghCardModifier) {
+                ListCard(AghCardModifier.itemEntrance(4)) {
                     ArrowPreference(
                         title = stringResource(R.string.manage_clients),
                         summary = stringResource(R.string.manage_clients_sub),
@@ -139,9 +141,9 @@ fun ToolsScreen(
             }
 
             // ---------------- 运维与急救 ----------------
-            item { SectionTitle(stringResource(R.string.manage_ops)) }
+            item { SectionTitle(stringResource(R.string.manage_ops), Modifier.itemEntrance(5)) }
             item {
-                ListCard(AghCardModifier) {
+                ListCard(AghCardModifier.itemEntrance(6)) {
                     ActionRow(
                         text = stringResource(R.string.act_restart),
                         icon = MiuixIcons.Reset,
@@ -171,15 +173,15 @@ fun ToolsScreen(
                 }
             }
 
-            item { CredentialCard(vm) }
+            item { Box(Modifier.itemEntrance(7)) { CredentialCard(vm) } }
 
             // ---------------- 启动页面 ----------------
-            item { StartPageCard(onOpenWeb = onOpenWeb) }
+            item { Box(Modifier.itemEntrance(8)) { StartPageCard(onOpenWeb = onOpenWeb) } }
 
             // ---------------- 应用设置（ZeroUI 原版） ----------------
-            item { SectionTitle(stringResource(R.string.settings_app_section)) }
+            item { SectionTitle(stringResource(R.string.settings_app_section), Modifier.itemEntrance(9)) }
             item {
-                ListCard(AghCardModifier) {
+                ListCard(AghCardModifier.itemEntrance(10)) {
                     ArrowPreference(
                         title = stringResource(R.string.settings_app),
                         summary = stringResource(R.string.settings_app_sub),
@@ -192,7 +194,7 @@ fun ToolsScreen(
             item {
                 Text(
                     text = stringResource(R.string.settings_rescue_note),
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    modifier = Modifier.itemEntrance(11).padding(horizontal = 20.dp, vertical = 8.dp),
                     fontSize = 12.sp,
                     color = ZeroTheme.colors.contentMuted,
                 )

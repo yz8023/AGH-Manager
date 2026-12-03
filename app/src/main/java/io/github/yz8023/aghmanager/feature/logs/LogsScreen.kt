@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -22,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -59,6 +61,7 @@ import io.github.yz8023.aghmanager.data.DomainAction
 import io.github.yz8023.aghmanager.data.QueryLogEntry
 import io.github.yz8023.aghmanager.feature.agh.AghCardModifier
 import io.github.yz8023.aghmanager.feature.agh.ConnBanner
+import io.github.yz8023.aghmanager.feature.agh.CountUpText
 import io.github.yz8023.aghmanager.feature.agh.KeyValueRow
 import io.github.yz8023.aghmanager.feature.agh.itemEntrance
 import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
@@ -76,6 +79,7 @@ fun LogsScreen(bottomPadding: Dp) {
     val queryLog by vm.queryLog.collectAsStateWithLifecycle()
     val userRules by vm.userRules.collectAsStateWithLifecycle()
     val lastLog by vm.lastLog.collectAsStateWithLifecycle()
+    val stats by vm.stats.collectAsStateWithLifecycle()
 
     val snackbar = remember { SnackbarHostState() }
     SnackbarBridge(vm, snackbar)
@@ -146,11 +150,95 @@ fun LogsScreen(bottomPadding: Dp) {
                         )
                     }
                     item {
+                        // 可视化统计头：大数字滚动 + 拦截占比条，跟首页同一种视觉语言
+                        Card(
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .itemEntrance(0),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        CountUpText(
+                                            value = stats.numDnsQueries,
+                                            fontSize = 26.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            compact = true,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.logs_stat_queries),
+                                            fontSize = 12.sp,
+                                            color = ZeroTheme.colors.contentMuted,
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        CountUpText(
+                                            value = stats.numBlockedFiltering,
+                                            fontSize = 26.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ZeroTheme.colors.danger,
+                                            compact = true,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.logs_stat_blocked),
+                                            fontSize = 12.sp,
+                                            color = ZeroTheme.colors.contentMuted,
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${(stats.blockedRatio * 100f).toInt()}%",
+                                            fontSize = 26.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ZeroTheme.colors.accent,
+                                            maxLines = 1,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.logs_stat_ratio),
+                                            fontSize = 12.sp,
+                                            color = ZeroTheme.colors.contentMuted,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                val ratio by animateFloatAsState(
+                                    targetValue = stats.blockedRatio.coerceIn(0f, 1f),
+                                    label = "blockedRatio",
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(ZeroTheme.colors.outline.copy(alpha = 0.25f)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(ratio)
+                                            .fillMaxHeight()
+                                            .background(
+                                                ZeroTheme.colors.danger,
+                                                RoundedCornerShape(50),
+                                            ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item {
                         Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                            Text(
-                                text = stringResource(R.string.logs_count, shown.size),
+                            CountUpText(
+                                value = shown.size.toLong(),
                                 fontSize = 12.sp,
                                 color = ZeroTheme.colors.contentMuted,
+                                suffix = " 条",
                             )
                             Text(
                                 text = stringResource(R.string.logs_tap_hint),
@@ -376,16 +464,55 @@ private fun QueryLogDetailSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusPill(blocked = blocked)
-                Spacer(Modifier.width(8.dp))
-                Text(text = entry.qType, fontSize = 12.sp, color = ZeroTheme.colors.contentMuted)
-                if (whitelisted) {
-                    Spacer(Modifier.width(8.dp))
-                    StatusPill(text = "白名单", color = ZeroTheme.colors.accent)
-                } else if (blockedByRule) {
-                    Spacer(Modifier.width(8.dp))
-                    StatusPill(text = "自定义拦截", color = ZeroTheme.colors.danger)
+            // 状态大色块：拦截 / 放行 + 原因 + 耗时，一眼看全
+            val accent = if (blocked) ZeroTheme.colors.danger else ZeroTheme.colors.success
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(accent.copy(alpha = 0.12f))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (blocked) {
+                            stringResource(R.string.logs_blocked)
+                        } else {
+                            stringResource(R.string.logs_detail_allowed)
+                        },
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = entry.reason.ifBlank { entry.status }
+                            .ifBlank { entry.qType }
+                            .ifBlank { entry.time },
+                        fontSize = 12.sp,
+                        color = ZeroTheme.colors.contentMuted,
+                        maxLines = 1,
+                    )
+                }
+                if (entry.elapsed.isNotBlank()) {
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = entry.elapsed,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                    )
+                }
+            }
+            if (whitelisted || blockedByRule) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (whitelisted) StatusPill(text = "白名单", color = ZeroTheme.colors.accent)
+                    if (blockedByRule) StatusPill(text = "自定义拦截", color = ZeroTheme.colors.danger)
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -422,19 +549,19 @@ private fun QueryLogDetailSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (blocked) {
-                    // 已被拦截：给「撤销拦截」和「加入白名单」两个选择
-                    TextButton(
-                        text = stringResource(R.string.logs_action_unblock),
-                        onClick = { close { onAction(DomainAction.UNBLOCK) } },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = enabled && d.isNotBlank(),
-                    )
+                    // 已被拦截：最可能是想放行 —— 「加入白名单」主按钮在上，「撤销拦截」次之
                     TextButton(
                         text = stringResource(R.string.logs_action_allowlist),
                         onClick = { close { onAction(DomainAction.ALLOW) } },
                         modifier = Modifier.fillMaxWidth(),
                         enabled = enabled && d.isNotBlank(),
                         variant = ButtonVariant.Primary,
+                    )
+                    TextButton(
+                        text = stringResource(R.string.logs_action_unblock),
+                        onClick = { close { onAction(DomainAction.UNBLOCK) } },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = enabled && d.isNotBlank(),
                     )
                 } else {
                     TextButton(
@@ -443,6 +570,8 @@ private fun QueryLogDetailSheet(
                         modifier = Modifier.fillMaxWidth(),
                         enabled = enabled && d.isNotBlank(),
                         variant = ButtonVariant.Primary,
+                        containerColor = ZeroTheme.colors.danger,
+                        contentColor = ZeroTheme.colors.onDanger,
                     )
                     if (whitelisted) {
                         TextButton(

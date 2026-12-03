@@ -228,6 +228,10 @@
     <string name="logs_query_sub">最近的 DNS 查询记录</string>
     <string name="logs_runtime">运行日志</string>
     <string name="logs_tap_hint">点任意一条可拦截 / 放行 / 加白</string>
+    <string name="logs_stat_queries">查询</string>
+    <string name="logs_stat_blocked">拦截</string>
+    <string name="logs_stat_ratio">拦截率</string>
+    <string name="logs_detail_allowed">已放行</string>
     <string name="logs_runtime_sub">AGH 进程输出与自检结果</string>
     <string name="monet">动态取色</string>
     <string name="monet_color_amber">琥珀</string>

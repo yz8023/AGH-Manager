@@ -57,7 +57,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -147,8 +146,11 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
     // 顶部条高度 = 状态栏 + 32dp 留白：这个数值会注入页面（body 顶部内边距），
     // 让「界面整体下移」避开状态栏；状态栏透明压在页面自己的背景上。
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val stripHeight = statusTop + 32.dp
-    val topInsetPx = with(LocalDensity.current) { stripHeight.toPx() }.roundToInt()
+    // 留白只给 24dp（状态栏本身占位 + 双击热区），多了会顶到页面内容里
+    val stripHeight = statusTop + 24.dp
+    // 注入页面的是 CSS 像素（≈dp）。之前误用设备像素，WebView 按 density 放大两三倍，
+    // 页面整体被压低 —— 「状态栏跑到页面里、留白巨大」就是这个单位错误。
+    val topInsetCssPx = stripHeight.value.roundToInt()
 
     // 超时兜底：20 秒没走完 onPageFinished 就报错，免得白屏一直转。
     LaunchedEffect(url, pageState) {
@@ -200,7 +202,7 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
                 url = readyUrl,
                 user = Prefs.user,
                 pass = Prefs.pass,
-                topInsetPx = topInsetPx,
+                topInsetCssPx = topInsetCssPx,
                 onState = { state ->
                     when (state) {
                         is PageState.Loading -> {
@@ -419,7 +421,7 @@ private fun AghWebView(
     url: String,
     user: String,
     pass: String,
-    topInsetPx: Int,
+    topInsetCssPx: Int,
     onState: (PageState) -> Unit,
     onProgress: (Int) -> Unit,
     onAttach: (WebView?) -> Unit,
@@ -429,7 +431,7 @@ private fun AghWebView(
     var loadedKey by remember { mutableStateOf("") }
     val context = LocalContext.current
     // webViewClient 在 factory 里只建一次，用 updated state 保证拿到的是最新值
-    val topPx = rememberUpdatedState(topInsetPx)
+    val topPx = rememberUpdatedState(topInsetCssPx)
 
     AndroidView(
         factory = { ctx ->
