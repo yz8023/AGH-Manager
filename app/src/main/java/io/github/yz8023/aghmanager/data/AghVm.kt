@@ -21,6 +21,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 
 /**
  * App 打开后进哪个界面。
@@ -163,6 +164,8 @@ class AghVm : ViewModel() {
     val safeBrowsing: StateFlow<Boolean> = _safeBrowsing.asStateFlow()
     private val _parental = MutableStateFlow(false)
     val parental: StateFlow<Boolean> = _parental.asStateFlow()
+    private val _safeSearch = MutableStateFlow(SafeSearchConfig())
+    val safeSearch: StateFlow<SafeSearchConfig> = _safeSearch.asStateFlow()
 
     /** 查询日志（最新在前）。 */
     private val _queryLog = MutableStateFlow<List<QueryLogEntry>>(emptyList())
@@ -660,9 +663,13 @@ class AghVm : ViewModel() {
     }
 
     /** 防护总开关 */
-    fun setProtection(on: Boolean) = act(if (on) "开启防护" else "关闭防护", reloadAfter = true) {
-        AghApi.post("/control/protection", JSONObject().put("enabled", on))
-        if (on) "防护已开启" else "防护已关闭"
+    fun setProtection(on: Boolean) {
+        // 乐观更新：开关立刻动；reloadAfter 2.5 秒后 detect() 以服务端为准校准
+        _status.value = _status.value.copy(protectionEnabled = on)
+        act(if (on) "开启防护" else "关闭防护", reloadAfter = true) {
+            AghApi.post("/control/protection", JSONObject().put("enabled", on))
+            if (on) "防护已开启" else "防护已关闭"
+        }
     }
 
     /** 开关型接口（安全浏览 / 家长控制） */
@@ -675,6 +682,45 @@ class AghVm : ViewModel() {
     /** 读安全浏览 / 家长控制的开关状态。 */
     fun loadFlags() {
         viewModelScope.launch { withContext(Dispatchers.IO) { reloadFlags() } }
+    }
+
+    /** 只读一次 /control/status（防护开关等），过滤页进入时刷新用。 */
+    fun loadStatus() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { _status.value = StatusInfo.parse(AghApi.obj("/control/status")) }
+            }
+        }
+    }
+
+    /** 读安全搜索配置（总开关 + 按引擎细则）。 */
+    fun loadSafeSearch() {
+        viewModelScope.launch { withContext(Dispatchers.IO) { reloadSafeSearch() } }
+    }
+
+    private suspend fun reloadSafeSearch() {
+        runCatching { _safeSearch.value = SafeSearchConfig.parse(AghApi.obj("/control/safesearch/status")) }
+    }
+
+    /** 写安全搜索配置 —— PUT 是整体替换，所以每次都带全量字段。 */
+    fun setSafeSearch(cfg: SafeSearchConfig) {
+        _safeSearch.value = cfg
+        act("更新安全搜索") {
+            AghApi.put(
+                "/control/safesearch/settings",
+                JSONObject()
+                    .put("enabled", cfg.enabled)
+                    .put("google", cfg.google)
+                    .put("youtube", cfg.youtube)
+                    .put("bing", cfg.bing)
+                    .put("duckduckgo", cfg.duckduckgo)
+                    .put("yandex", cfg.yandex)
+                    .put("ecosia", cfg.ecosia)
+                    .put("pixabay", cfg.pixabay),
+            )
+            runCatching { reloadSafeSearch() }
+            "安全搜索设置已更新"
+        }
     }
 
     private suspend fun reloadFlags() {
@@ -690,14 +736,24 @@ class AghVm : ViewModel() {
         }
     }
 
-    fun setSafeBrowsing(on: Boolean) = act(if (on) "开启安全浏览" else "关闭安全浏览") {
-        AghApi.post(if (on) "/control/safebrowsing/enable" else "/control/safebrowsing/disable")
-        if (on) "安全浏览已开启" else "安全浏览已关闭"
+    fun setSafeBrowsing(on: Boolean) {
+        // 乐观更新：开关立刻动；完成后回读服务端真实状态
+        _safeBrowsing.value = on
+        act(if (on) "开启安全浏览" else "关闭安全浏览") {
+            AghApi.post(if (on) "/control/safebrowsing/enable" else "/control/safebrowsing/disable")
+            runCatching { reloadFlags() }
+            if (on) "安全浏览已开启" else "安全浏览已关闭"
+        }
     }
 
-    fun setParental(on: Boolean) = act(if (on) "开启家长控制" else "关闭家长控制") {
-        AghApi.post(if (on) "/control/parental/enable" else "/control/parental/disable")
-        if (on) "家长控制已开启" else "家长控制已关闭"
+    fun setParental(on: Boolean) {
+        // 乐观更新：开关立刻动；完成后回读服务端真实状态
+        _parental.value = on
+        act(if (on) "开启家长控制" else "关闭家长控制") {
+            AghApi.post(if (on) "/control/parental/enable" else "/control/parental/disable")
+            runCatching { reloadFlags() }
+            if (on) "家长控制已开启" else "家长控制已关闭"
+        }
     }
 
     /** 加一条订阅。whitelist=true 加到 DNS 白名单，false 加到 DNS 黑名单。 */
@@ -726,6 +782,30 @@ class AghVm : ViewModel() {
             )
             reloadFiltersSync()
             "已删除订阅"
+        }
+
+    /** 编辑订阅：改名 / 改地址。定位用旧 url，data 里带新值。 */
+    fun editFilterUrl(oldUrl: String, name: String, url: String, whitelist: Boolean, enabled: Boolean) =
+        act(if (whitelist) "编辑白名单订阅" else "编辑黑名单订阅") {
+            val u = url.trim()
+            if (!u.startsWith("http://") && !u.startsWith("https://")) {
+                return@act "订阅地址要以 http:// 或 https:// 开头"
+            }
+            AghApi.post(
+                "/control/filtering/set_url",
+                JSONObject()
+                    .put("url", oldUrl)
+                    .put("whitelist", whitelist)
+                    .put(
+                        "data",
+                        JSONObject()
+                            .put("enabled", enabled)
+                            .put("name", name.trim().ifBlank { u })
+                            .put("url", u),
+                    ),
+            )
+            reloadFiltersSync()
+            "订阅已更新"
         }
 
     private fun reloadFiltersSync() {
@@ -840,31 +920,80 @@ class AghVm : ViewModel() {
         runCatching { AghApi.obj("/control/filtering/status").strList("user_rules") }
             .getOrElse { _userRules.value }
 
+    /**
+     * 撤销「命中的那条规则」：在自定义规则里删掉这一行。
+     * 与 UNBLOCK 的区别：UNBLOCK 只认精确的 `||域名^`，命中的是更宽的规则（别的写法）时
+     * 删不掉；这里按命中的规则原文删。规则来自订阅列表（不在 user_rules）时删不了，
+     * 返回提示让用户改用白名单例外。
+     */
+    fun removeMatchedRule(domain: String, rule: String) = act("撤销规则") {
+        val r = rule.trim()
+        if (r.isBlank()) return@act "这条记录没有命中规则，不用撤销"
+        val current = fetchUserRules()
+        // 详情里多条命中会拼成 "a | b"，逐段找；单条规则自带 " | " 的情况极少见
+        val parts = if (r.contains(" | ")) {
+            r.split(" | ").map { it.trim() }.filter { it.isNotBlank() }
+        } else {
+            listOf(r)
+        }
+        val next = current.filter { line -> parts.none { p -> line.trim() == p } }
+        if (next.size == current.size) {
+            return@act "这条规则来自订阅列表，没法单独撤销；给 $domain 加白名单开例外就行"
+        }
+        AghApi.postText(
+            "/control/filtering/set_rules",
+            JSONObject().put("rules", JSONArray(next)).toString(),
+        )
+        _userRules.value = next
+        "已撤销 ${current.size - next.size} 条命中的自定义规则"
+    }
+
     /** 启用 / 停用一条订阅。 */
     /** 启用 / 停用订阅。AGH 会同步重建规则引擎，订阅多时也慢，给 20 秒上限。 */
-    fun setFilterEnabled(url: String, on: Boolean) =
+    fun setFilterEnabled(item: FilterItem, on: Boolean) {
+        // 乐观更新开关，服务端确认后整体回读校准
+        _filters.value = _filters.value.map { if (it.url == item.url) it.copy(enabled = on) else it }
         act(if (on) "启用订阅" else "停用订阅", timeoutMs = 20_000) {
+            // AGH ≥ v1.0.1 的 set_url 强制要求 data{enabled,name,url}（缺了直接 400），
+            // 还要带 whitelist 才能定位到白名单组里的订阅 —— 旧实现两个都没带，开关等于没生效。
             AghApi.post(
                 "/control/filtering/set_url",
-                JSONObject().put("url", url).put("enabled", on),
+                JSONObject()
+                    .put("url", item.url)
+                    .put("whitelist", item.whitelist)
+                    .put(
+                        "data",
+                        JSONObject()
+                            .put("enabled", on)
+                            .put("name", item.name.ifBlank { item.url })
+                            .put("url", item.url),
+                    ),
             )
-            loadFilters()
+            reloadFiltersSync()
             if (on) "订阅已启用" else "订阅已停用"
         }
+    }
 
     /** 拉查询日志，limit 是条数。 */
     fun loadQueryLog(limit: Int = 60) {
         viewModelScope.launch { withContext(Dispatchers.IO) { reloadQueryLog(limit) } }
     }
 
-    private suspend fun reloadQueryLog(limit: Int) {
+    private suspend fun reloadQueryLog(limit: Int, search: String = "") {
         runCatching {
-            val data = AghApi.obj("/control/querylog?limit=$limit").optJSONArray("data")
+            val q = search.trim()
+            val searchPart = if (q.isEmpty()) "" else "&search=" + URLEncoder.encode(q, "UTF-8")
+            val data = AghApi.obj("/control/querylog?limit=$limit$searchPart").optJSONArray("data")
                 ?: return@runCatching emptyList<QueryLogEntry>()
             (0 until data.length()).mapNotNull { i ->
                 data.optJSONObject(i)?.let { QueryLogEntry.parse(it) }
             }
         }.getOrDefault(emptyList()).let { _queryLog.value = it }
+    }
+
+    /** 服务端搜索完整日志（域名 / 客户端），不止最近几条。 */
+    fun searchQueryLog(query: String, limit: Int = 200) {
+        viewModelScope.launch { withContext(Dispatchers.IO) { reloadQueryLog(limit, query) } }
     }
 
     // ---------------------------------------------------------------

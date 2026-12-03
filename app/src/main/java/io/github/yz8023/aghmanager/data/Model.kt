@@ -161,6 +161,31 @@ data class QueryLogEntry(
     }
 }
 
+/** GET /control/safesearch/status —— 安全搜索总开关 + 按引擎细则。 */
+data class SafeSearchConfig(
+    val enabled: Boolean = false,
+    val google: Boolean = true,
+    val youtube: Boolean = true,
+    val bing: Boolean = true,
+    val duckduckgo: Boolean = true,
+    val yandex: Boolean = true,
+    val ecosia: Boolean = true,
+    val pixabay: Boolean = true,
+) {
+    companion object {
+        fun parse(o: JSONObject) = SafeSearchConfig(
+            enabled = o.b("enabled"),
+            google = o.b("google", true),
+            youtube = o.b("youtube", true),
+            bing = o.b("bing", true),
+            duckduckgo = o.b("duckduckgo", true),
+            yandex = o.b("yandex", true),
+            ecosia = o.b("ecosia", true),
+            pixabay = o.b("pixabay", true),
+        )
+    }
+}
+
 /** /control/filtering/status 里的一条订阅列表 */
 data class FilterItem(
     val id: Long = 0,

@@ -1,7 +1,14 @@
 package io.github.yz8023.aghmanager.feature.filter
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,10 +23,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -30,6 +40,7 @@ import com.zeroui.kit.components.DialogButtons
 import com.zeroui.kit.components.ListCard
 import com.zeroui.kit.components.ListRow
 import com.zeroui.kit.components.ManagedBottomSheet
+import com.zeroui.kit.components.ManagedDialog
 import com.zeroui.kit.components.PullToRefresh
 import com.zeroui.kit.components.SectionTitle
 import com.zeroui.kit.components.SwitchPreference
@@ -50,6 +61,7 @@ import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
 import io.github.yz8023.aghmanager.feature.agh.itemEntrance
 import io.github.yz8023.aghmanager.feature.agh.aghContentPadding
 import top.yukonga.miuix.kmp.basic.SnackbarHost
+import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 
 /**
@@ -68,6 +80,7 @@ fun FilterScreen(bottomPadding: Dp) {
     val message by vm.message.collectAsStateWithLifecycle()
     val safeBrowsing by vm.safeBrowsing.collectAsStateWithLifecycle()
     val parental by vm.parental.collectAsStateWithLifecycle()
+    val safeSearch by vm.safeSearch.collectAsStateWithLifecycle()
     val filters by vm.filters.collectAsStateWithLifecycle()
     val userRules by vm.userRules.collectAsStateWithLifecycle()
 
@@ -77,9 +90,14 @@ fun FilterScreen(bottomPadding: Dp) {
     val ready = conn == Conn.OK
     var editorOpen by remember { mutableStateOf(false) }
     var addFor: Boolean? by remember { mutableStateOf(null) }
+    var editing by remember { mutableStateOf<FilterItem?>(null) }
 
     LaunchedEffect(Unit) {
-        if (filters.isEmpty() && userRules.isEmpty()) vm.loadFilters()
+        // 每次进入都回读：开关、订阅、安全搜索一律以服务端为准
+        vm.loadFilters()
+        vm.loadFlags()
+        vm.loadStatus()
+        vm.loadSafeSearch()
     }
 
     val blocklists = remember(filters) { filters.filter { !it.whitelist } }
@@ -136,6 +154,42 @@ fun FilterScreen(bottomPadding: Dp) {
                             onCheckedChange = { vm.setParental(it) },
                             enabled = ready,
                         )
+                        SwitchPreference(
+                            title = stringResource(R.string.filter_safesearch),
+                            summary = stringResource(R.string.filter_safesearch_sub),
+                            checked = safeSearch.enabled,
+                            onCheckedChange = { vm.setSafeSearch(safeSearch.copy(enabled = it)) },
+                            enabled = ready,
+                        )
+                        if (safeSearch.enabled) {
+                            Text(
+                                text = stringResource(R.string.filter_safesearch_engines),
+                                fontSize = 12.sp,
+                                color = ZeroTheme.colors.contentMuted,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
+                            SafeSearchEngineRow("Google", safeSearch.google, ready) {
+                                vm.setSafeSearch(safeSearch.copy(google = it))
+                            }
+                            SafeSearchEngineRow("YouTube", safeSearch.youtube, ready) {
+                                vm.setSafeSearch(safeSearch.copy(youtube = it))
+                            }
+                            SafeSearchEngineRow("Bing", safeSearch.bing, ready) {
+                                vm.setSafeSearch(safeSearch.copy(bing = it))
+                            }
+                            SafeSearchEngineRow("DuckDuckGo", safeSearch.duckduckgo, ready) {
+                                vm.setSafeSearch(safeSearch.copy(duckduckgo = it))
+                            }
+                            SafeSearchEngineRow("Yandex", safeSearch.yandex, ready) {
+                                vm.setSafeSearch(safeSearch.copy(yandex = it))
+                            }
+                            SafeSearchEngineRow("Ecosia", safeSearch.ecosia, ready) {
+                                vm.setSafeSearch(safeSearch.copy(ecosia = it))
+                            }
+                            SafeSearchEngineRow("Pixabay", safeSearch.pixabay, ready) {
+                                vm.setSafeSearch(safeSearch.copy(pixabay = it))
+                            }
+                        }
                     }
                 }
 
@@ -146,8 +200,9 @@ fun FilterScreen(bottomPadding: Dp) {
                         items = blocklists,
                         ready = ready,
                         emptyText = stringResource(R.string.filter_empty_hint),
-                        onToggle = { url, on -> vm.setFilterEnabled(url, on) },
+                        onToggle = { item, on -> vm.setFilterEnabled(item, on) },
                         onRemove = { vm.removeFilterUrl(it.url, false) },
+                        onEdit = { editing = it },
                         modifier = Modifier.itemEntrance(1),
                     )
                 }
@@ -167,8 +222,9 @@ fun FilterScreen(bottomPadding: Dp) {
                         items = allowlists,
                         ready = ready,
                         emptyText = stringResource(R.string.filter_empty_hint),
-                        onToggle = { url, on -> vm.setFilterEnabled(url, on) },
+                        onToggle = { item, on -> vm.setFilterEnabled(item, on) },
                         onRemove = { vm.removeFilterUrl(it.url, true) },
+                        onEdit = { editing = it },
                     )
                 }
                 item {
@@ -260,16 +316,32 @@ fun FilterScreen(bottomPadding: Dp) {
             },
         )
     }
+
+    editing?.let { item ->
+        AddFilterSheet(
+            whitelist = item.whitelist,
+            initialName = item.name,
+            initialUrl = item.url,
+            edit = true,
+            onDismiss = { editing = null },
+            onConfirm = { name, url ->
+                editing = null
+                vm.editFilterUrl(item.url, name, url, item.whitelist, item.enabled)
+            },
+        )
+    }
 }
 
-/** 一组订阅列表：开关 + 长按式删除入口。 */
+/** 一组订阅列表：点行开关，长按出编辑 / 删除菜单（删除二次确认）。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FilterList(
     items: List<FilterItem>,
     ready: Boolean,
     emptyText: String,
-    onToggle: (String, Boolean) -> Unit,
+    onToggle: (FilterItem, Boolean) -> Unit,
     onRemove: (FilterItem) -> Unit,
+    onEdit: (FilterItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) {
@@ -283,22 +355,131 @@ private fun FilterList(
         }
         return
     }
+
+    var menuFor by remember { mutableStateOf<FilterItem?>(null) }
+    var confirmDelete by remember { mutableStateOf<FilterItem?>(null) }
+
     ListCard(modifier.then(AghCardModifier)) {
-        items.forEach { filter ->
-            SwitchPreference(
-                title = filter.name.ifBlank { filter.url },
-                summary = stringResource(R.string.filter_rules_count, filter.rulesCount) +
-                    if (filter.lastUpdated.isBlank()) "" else " · ${filter.lastUpdated.take(10)}",
-                checked = filter.enabled,
-                onCheckedChange = { onToggle(filter.url, it) },
-                enabled = ready,
-            )
-            ListRow(
-                title = stringResource(R.string.filter_remove_url),
-                summary = filter.url,
-                onClick = { onRemove(filter) },
-                enabled = ready,
-            )
+        items.forEachIndexed { index, filter ->
+            // 一行两层：名称后面直接跟规则数 / 更新时间，订阅地址放第二行；
+            // 点行 = 开关，长按 = 菜单（编辑 / 删除），不再单独占一行删除按钮
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        onClick = { if (ready) onToggle(filter, !filter.enabled) },
+                        onLongClick = { if (ready) menuFor = filter },
+                        enabled = ready,
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = filter.name.ifBlank { filter.url },
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = ZeroTheme.colors.content,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.filter_rules_count, filter.rulesCount) +
+                                if (filter.lastUpdated.isBlank()) {
+                                    ""
+                                } else {
+                                    " · ${filter.lastUpdated.take(10)}"
+                                },
+                            fontSize = 12.sp,
+                            color = ZeroTheme.colors.contentMuted,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = filter.url,
+                        fontSize = 12.sp,
+                        color = ZeroTheme.colors.contentMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Switch(
+                    checked = filter.enabled,
+                    onCheckedChange = { onToggle(filter, it) },
+                    enabled = ready,
+                )
+            }
+            if (index != items.lastIndex) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .height(1.dp)
+                        .background(ZeroTheme.colors.outline.copy(alpha = 0.3f)),
+                )
+            }
+        }
+    }
+
+    // 长按菜单：编辑 / 删除
+    menuFor?.let { item ->
+        ManagedDialog(
+            onDismiss = { menuFor = null },
+            title = item.name.ifBlank { item.url },
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                TextButton(
+                    text = stringResource(R.string.filter_edit_subscription),
+                    onClick = { close { menuFor = null; onEdit(item) } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    text = stringResource(R.string.filter_delete_subscription),
+                    onClick = { close { confirmDelete = item; menuFor = null } },
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = ZeroTheme.colors.danger,
+                    contentColor = ZeroTheme.colors.onDanger,
+                )
+                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    text = stringResource(R.string.cancel),
+                    onClick = { close { menuFor = null } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+
+    // 删除二次确认
+    confirmDelete?.let { item ->
+        ManagedDialog(
+            onDismiss = { confirmDelete = null },
+            title = stringResource(R.string.filter_delete_subscription),
+            summary = stringResource(R.string.filter_remove_url_msg),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TextButton(
+                    text = stringResource(R.string.cancel),
+                    onClick = { close { confirmDelete = null } },
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = stringResource(R.string.filter_delete_subscription),
+                    onClick = { close { onRemove(item); confirmDelete = null } },
+                    modifier = Modifier.weight(1f),
+                    containerColor = ZeroTheme.colors.danger,
+                    contentColor = ZeroTheme.colors.onDanger,
+                )
+            }
         }
     }
 }
@@ -356,16 +537,22 @@ private fun RulesEditorSheet(
 @Composable
 private fun AddFilterSheet(
     whitelist: Boolean,
+    initialName: String = "",
+    initialUrl: String = "",
+    edit: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (String, String) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    var url by remember(initialUrl) { mutableStateOf(initialUrl) }
     val valid = url.trim().startsWith("http://") || url.trim().startsWith("https://")
     ManagedBottomSheet(
         onDismiss = onDismiss,
-        title = stringResource(R.string.filter_add_url_title) +
-            if (whitelist) "（白名单）" else "（黑名单）",
+        title = if (edit) {
+            stringResource(R.string.filter_edit_subscription)
+        } else {
+            stringResource(R.string.filter_add_url_title) + if (whitelist) "（白名单）" else "（黑名单）"
+        },
     ) {
         Column(
             modifier = Modifier
@@ -410,5 +597,28 @@ private fun AddFilterSheet(
                 onCancel = { close { onDismiss() } },
             )
         }
+    }
+}
+
+/** 安全搜索：单个搜索引擎的开关行。 */
+@Composable
+private fun SafeSearchEngineRow(name: String, checked: Boolean, ready: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = name,
+            fontSize = 14.sp,
+            color = ZeroTheme.colors.content,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            enabled = ready,
+        )
     }
 }

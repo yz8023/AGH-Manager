@@ -47,6 +47,7 @@ import com.zeroui.kit.components.ManagedBottomSheet
 import com.zeroui.kit.components.PullToRefresh
 import com.zeroui.kit.components.SectionTitle
 import com.zeroui.kit.components.TabRow
+import com.zeroui.kit.components.TextField
 import com.zeroui.kit.components.Text
 import com.zeroui.kit.components.TextButton
 import com.zeroui.kit.components.ZeroPageFrame
@@ -66,6 +67,7 @@ import io.github.yz8023.aghmanager.feature.agh.KeyValueRow
 import io.github.yz8023.aghmanager.feature.agh.itemEntrance
 import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
 import io.github.yz8023.aghmanager.feature.agh.aghContentPadding
+import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 
@@ -86,11 +88,16 @@ fun LogsScreen(bottomPadding: Dp) {
     val pullState = rememberPullRefreshState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var filter by rememberSaveable { mutableIntStateOf(0) }
+    var search by rememberSaveable { mutableStateOf("") }
     var detail by remember { mutableStateOf<QueryLogEntry?>(null) }
     val ready = conn == Conn.OK
 
-    LaunchedEffect(Unit) {
-        if (queryLog.isEmpty()) vm.loadQueryLog()
+    // 搜索词变化 → 防抖后走服务端搜索（能搜完整历史，不止最近 60 条）；清空回普通列表
+    var searchLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(search) {
+        if (searchLoaded) delay(400)
+        searchLoaded = true
+        if (search.isBlank()) vm.loadQueryLog() else vm.searchQueryLog(search)
     }
 
     val tabs = listOf(
@@ -118,7 +125,13 @@ fun LogsScreen(bottomPadding: Dp) {
         PullToRefresh(
             isRefreshing = busy,
             onRefresh = {
-                if (tab == 0) vm.loadQueryLog() else vm.loadLog()
+                if (tab != 0) {
+                    vm.loadLog()
+                } else if (search.isBlank()) {
+                    vm.loadQueryLog()
+                } else {
+                    vm.searchQueryLog(search)
+                }
             },
             state = pullState,
             contentPadding = padding,
@@ -147,6 +160,17 @@ fun LogsScreen(bottomPadding: Dp) {
                             selectedTabIndex = filter,
                             onTabSelected = { filter = it },
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                        )
+                    }
+                    item {
+                        TextField(
+                            value = search,
+                            onValueChange = { search = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            label = stringResource(R.string.logs_search_hint),
+                            singleLine = true,
                         )
                     }
                     item {
@@ -251,10 +275,10 @@ fun LogsScreen(bottomPadding: Dp) {
                         item {
                             Card(modifier = AghCardModifier) {
                                 Text(
-                                    text = if (queryLog.isEmpty()) {
-                                        stringResource(R.string.logs_empty)
-                                    } else {
-                                        stringResource(R.string.logs_empty_filtered)
+                                    text = when {
+                                        search.isNotBlank() -> stringResource(R.string.logs_search_empty)
+                                        queryLog.isEmpty() -> stringResource(R.string.logs_empty)
+                                        else -> stringResource(R.string.logs_empty_filtered)
                                     },
                                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
                                     fontSize = 14.sp,
@@ -352,6 +376,10 @@ fun LogsScreen(bottomPadding: Dp) {
                 detail = null
                 vm.domainAction(entry.domain, action)
             },
+            onRemoveRule = { rule ->
+                detail = null
+                vm.removeMatchedRule(entry.domain, rule)
+            },
         )
     }
 }
@@ -439,7 +467,7 @@ private fun QueryLogCard(
  *
  * 列表上不放任何按钮，点整条才展开这里；操作按当前状态给：
  *
- *  - **已经被拦截** → 「撤销拦截」（只删 `||d^`）和「加入白名单」（删 `||d^` + 加 `@@||d^`）
+ *  - **已经被拦截** → 「加入白名单」（给这个域名开例外）+「撤销这条规则」（删掉命中的规则原文）
  *  - **没有拦截**   → 「拦截」（加 `||d^`）；如果它本来就在白名单里，再给一个「移出白名单」
  */
 @Composable
@@ -450,6 +478,7 @@ private fun QueryLogDetailSheet(
     enabled: Boolean,
     onDismiss: () -> Unit,
     onAction: (DomainAction) -> Unit,
+    onRemoveRule: (String) -> Unit,
 ) {
     val blocked = entry.blocked
     val d = entry.domain.trimEnd('.').lowercase()
@@ -549,7 +578,7 @@ private fun QueryLogDetailSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (blocked) {
-                    // 已被拦截：最可能是想放行 —— 「加入白名单」主按钮在上，「撤销拦截」次之
+                    // 两个选择：给这个域名开例外（白名单），或把命中的那条规则整个撤掉
                     TextButton(
                         text = stringResource(R.string.logs_action_allowlist),
                         onClick = { close { onAction(DomainAction.ALLOW) } },
@@ -557,12 +586,21 @@ private fun QueryLogDetailSheet(
                         enabled = enabled && d.isNotBlank(),
                         variant = ButtonVariant.Primary,
                     )
-                    TextButton(
-                        text = stringResource(R.string.logs_action_unblock),
-                        onClick = { close { onAction(DomainAction.UNBLOCK) } },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = enabled && d.isNotBlank(),
-                    )
+                    if (entry.rule.isNotBlank()) {
+                        TextButton(
+                            text = stringResource(R.string.logs_action_revoke_rule),
+                            onClick = { close { onRemoveRule(entry.rule) } },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = enabled,
+                        )
+                    } else if (blockedByRule) {
+                        TextButton(
+                            text = stringResource(R.string.logs_action_unblock),
+                            onClick = { close { onAction(DomainAction.UNBLOCK) } },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = enabled && d.isNotBlank(),
+                        )
+                    }
                 } else {
                     TextButton(
                         text = stringResource(R.string.logs_action_block),
