@@ -5,8 +5,10 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Base64
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.HttpAuthHandler
 import android.webkit.WebChromeClient
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -50,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,7 +82,10 @@ import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
 import io.github.yz8023.aghmanager.feature.agh.connLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
@@ -117,6 +123,11 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
     var pageState by remember { mutableStateOf<PageState>(PageState.Idle) }
     var pageProgress by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    // 渲染进程被系统回收后实例即报废：reload 救不回来，必须销毁重建
+    var rendererDead by remember { mutableStateOf(false) }
+    // 页面脚本报错（onConsoleMessage 收集）：白屏时随错误卡一起展示，下一次反馈直接可定位
+    var lastJsLog by remember { mutableStateOf("") }
+    val webScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) { vm.detect(quiet = true) }
 
@@ -168,41 +179,27 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        when {
-            url.isBlank() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    WebConnectCard(
-                        conn = conn,
-                        busy = busy,
-                        message = message,
-                        onRetry = { vm.detect() },
-                        onSwitchToNative = onSwitchToNative,
-                    )
-                }
-            }
-            pageState is PageState.Error -> {
-                // 错误遮罩盖在 WebView 上面，重试直接 reload，不重建 WebView
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    WebErrorCard(
-                        error = (pageState as PageState.Error).msg,
-                        onRetry = {
-                            val wv = webViewRef
-                            if (wv != null) {
-                                pageState = PageState.Loading
-                                pageProgress = 0
-                                wv.reload()
-                            } else {
-                                vm.detect()
-                            }
-                        },
-                        onSwitchToNative = onSwitchToNative,
-                    )
-                }
-            }
+    // 「加载成功但正文一个字都没有」也是白屏：请求通了、onPageFinished 也回来了，
+    // 但 AGH 界面脚本没跑起来（或返回了空文档）——这种永远不会触发错误回调。
+    // 隔 1.5 秒查一次、再隔 2.5 秒复查（给 SPA 挂载留时间），两次都空才报错，
+    // 并把控制台错误与目标地址一起带出来。
+    LaunchedEffect(pageState, readyUrl) {
+        if (readyUrl.isBlank() || pageState !is PageState.Ok) return@LaunchedEffect
+        delay(1_500)
+        if (!pageBlank(webViewRef)) return@LaunchedEffect
+        delay(2_500)
+        if (pageState is PageState.Ok && pageBlank(webViewRef)) {
+            val log = lastJsLog.trim()
+            pageState = PageState.Error(
+                "页面请求成功，但内容是空的（AGH 界面没有渲染出来）\n" +
+                    (if (log.isNotEmpty()) "控制台错误：$log\n" else "控制台没有报错，可能是 AGH 返回了空页面\n") +
+                    "目标：$readyUrl",
+            )
         }
+    }
 
-        // WebView 拿到 url 就常驻（等主题写完再给 readyUrl，开页即正确配色）
+    Box(modifier = Modifier.fillMaxSize()) {
+        // WebView 拿到 url 就常驻（开页时序见 LaunchedEffect(url)）
         if (readyUrl.isNotBlank()) {
             AghWebView(
                 url = readyUrl,
@@ -225,6 +222,15 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
                 },
                 onProgress = { pageProgress = it },
                 onAttach = { webViewRef = it },
+                onConsole = { msg ->
+                    if (lastJsLog.length < 400) {
+                        lastJsLog = if (lastJsLog.isEmpty()) msg else "$lastJsLog | $msg"
+                    }
+                },
+                onRendererDead = {
+                    rendererDead = true
+                    pageState = PageState.Error("网页渲染进程被系统回收（内存不足）\n点「重新加载」会销毁并重建页面")
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     // 顶部不加 padding —— 页面自己下移（注入 body padding），
@@ -232,6 +238,48 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .windowInsetsPadding(WindowInsets.displayCutout),
             )
+        }
+
+        // 占位/错误卡画在 WebView **之后**（Compose 后画的盖前面）。
+        // 之前顺序是反的：错误卡压在白 WebView 底下，20 秒超时等提示全被遮住，
+        // 用户看到的就是「纯白、等到最后什么都没有」。
+        when {
+            url.isBlank() -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    WebConnectCard(
+                        conn = conn,
+                        busy = busy,
+                        message = message,
+                        onRetry = { vm.detect() },
+                        onSwitchToNative = onSwitchToNative,
+                    )
+                }
+            }
+            pageState is PageState.Error -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    WebErrorCard(
+                        error = (pageState as PageState.Error).msg,
+                        debug = "$readyUrl · 进度 $pageProgress%",
+                        onRetry = {
+                            pageState = PageState.Loading
+                            pageProgress = 0
+                            if (webViewRef != null && !rendererDead) {
+                                webViewRef?.reload()
+                            } else {
+                                // WebView 不在了或渲染进程已死：销毁重建
+                                rendererDead = false
+                                val target = url
+                                webScope.launch {
+                                    readyUrl = ""
+                                    delay(150)
+                                    readyUrl = target
+                                }
+                            }
+                        },
+                        onSwitchToNative = onSwitchToNative,
+                    )
+                }
+            }
         }
 
         // 顶部区域：状态栏透明压在页面上沿（页面已通过注入的 body padding 让出同高区域，
@@ -250,7 +298,20 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
                 targetValue = if (pageState is PageState.Loading) 1f else 0f,
                 label = "webProgressAlpha",
             )
+            // 进度还是 0% 时用循环扫光代替：不然「正在加载」看起来和「死掉了」一样
+            val sweep by rememberInfiniteTransition(label = "webBarSweep").animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(1_100, easing = LinearEasing), RepeatMode.Restart),
+                label = "webBarSweepFrac",
+            )
             if (barAlpha > 0.01f && readyUrl.isNotBlank()) {
+                val loaded = (pageProgress.coerceIn(0, 100)) / 100f
+                val frac = when {
+                    loaded > 0.01f -> loaded
+                    pageState is PageState.Loading -> 0.12f + sweep * 0.6f
+                    else -> 0f
+                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -261,7 +322,7 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .fillMaxWidth((pageProgress.coerceIn(0, 100)) / 100f)
+                            .fillMaxWidth(frac.coerceIn(0f, 1f))
                             .background(ZeroTheme.colors.accent.copy(alpha = barAlpha)),
                     )
                 }
@@ -368,6 +429,7 @@ private fun WebConnectCard(
 @Composable
 private fun WebErrorCard(
     error: String,
+    debug: String,
     onRetry: () -> Unit,
     onSwitchToNative: () -> Unit,
     modifier: Modifier = Modifier,
@@ -397,6 +459,18 @@ private fun WebErrorCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState()),
+                )
+            }
+            if (debug.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = debug,
+                    fontSize = 11.sp,
+                    color = ZeroTheme.colors.contentMuted,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             Spacer(Modifier.height(18.dp))
@@ -431,6 +505,8 @@ private fun AghWebView(
     onState: (PageState) -> Unit,
     onProgress: (Int) -> Unit,
     onAttach: (WebView?) -> Unit,
+    onConsole: (String) -> Unit,
+    onRendererDead: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var webView by remember { mutableStateOf<WebView?>(null) }
@@ -460,6 +536,19 @@ private fun AghWebView(
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                         onProgress(newProgress)
                         if (newProgress >= 100) onState(PageState.Ok)
+                    }
+
+                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                        // 白屏排查的关键：页面脚本报错收进应用状态，出错时随错误卡一起展示
+                        if (consoleMessage != null &&
+                            consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR
+                        ) {
+                            val text = consoleMessage.message().orEmpty()
+                            val src = consoleMessage.sourceId().orEmpty()
+                            val line = consoleMessage.lineNumber()
+                            onConsole(if (src.isEmpty()) text else "$text ($src:$line)")
+                        }
+                        return true
                     }
                 }
                 webViewClient = object : WebViewClient() {
@@ -495,6 +584,15 @@ private fun AghWebView(
                                 ),
                             )
                         }
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?,
+                    ): Boolean {
+                        // 返回 true 才能活下来（false 会被系统杀进程）；实例已报废，交给上层重建
+                        onRendererDead()
+                        return true
                     }
 
                     override fun shouldOverrideUrlLoading(
@@ -565,4 +663,22 @@ private fun injectSafeTop(view: WebView, px: Int) {
             "s.textContent='body{padding-top:" + px + "px!important}';})()",
         null,
     )
+}
+
+/** 在页面里跑一段 JS 并取回结果（evaluateJavascript 是回调式，包成挂起）。 */
+private suspend fun WebView.evaluateJs(script: String): String? =
+    suspendCancellableCoroutine { cont ->
+        evaluateJavascript(script) { value ->
+            if (cont.isActive) cont.resume(value)
+        }
+    }
+
+/**
+ * 正文是不是一个字都没有。
+ * innerText 不含 script/style——空文档、以及「只挂了个空壳 div」的失败 SPA 都算空。
+ */
+private suspend fun pageBlank(wv: WebView?): Boolean {
+    if (wv == null) return false
+    val js = "(function(){var b=document.body;return (b&&((b.innerText||'').trim().length===0))?'1':'0';})()"
+    return wv.evaluateJs(js)?.trim('"') == "1"
 }
