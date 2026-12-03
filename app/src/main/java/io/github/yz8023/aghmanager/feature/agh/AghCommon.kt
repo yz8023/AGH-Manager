@@ -45,7 +45,9 @@ fun SnackbarBridge(vm: AghVm, snackbar: SnackbarHostState) {
     val toast by vm.toast.collectAsStateWithLifecycle()
     LaunchedEffect(toast) {
         toast?.let {
-            snackbar.showSnackbar(it)
+            // 长文本绝不能整段进 snackbar：自检/日志几百行会盖满全屏、只剩底部导航能点
+            val brief = if (it.length > 160) it.take(160) + "…" else it
+            snackbar.showSnackbar(brief)
             vm.clearToast()
         }
     }

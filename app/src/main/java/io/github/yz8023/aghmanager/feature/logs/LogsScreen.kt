@@ -32,7 +32,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.material3.Text as M3Text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -320,22 +325,14 @@ fun LogsScreen(bottomPadding: Dp) {
                                     .lineSequence()
                                     .toList()
                                 logLines.forEach { line ->
-                                    val lower = line.lowercase()
-                                    val lineColor = when {
-                                        "[error]" in lower || "[fatal]" in lower ->
-                                            ZeroTheme.colors.danger
-                                        "[warning]" in lower || "[warn]" in lower ->
-                                            ZeroTheme.colors.accent
-                                        else -> ZeroTheme.colors.contentMuted
-                                    }
-                                    Text(
-                                        text = line,
+                                    M3Text(
+                                        text = coloredLogLine(line),
                                         style = TextStyle(
                                             fontFamily = FontFamily.Monospace,
                                             fontSize = 12.sp,
                                             lineHeight = 17.sp,
                                         ),
-                                        color = lineColor,
+                                        color = ZeroTheme.colors.contentMuted,
                                     )
                                 }
                             }
@@ -386,6 +383,68 @@ fun LogsScreen(bottomPadding: Dp) {
  * 列表里的一条查询日志：只有展示，没有任何按钮。
  * 想操作就点整条，详情抽屉（「二层菜单」）里再做。
  */
+// 运行日志着色：日期时间前缀 / 级别 / 正文分三段上色。
+// 之前整行一个灰法，日期和级别全埋在正文里（用户反馈「日期一个颜色不直观」）。
+private val LogTimeColor = Color(0xFF7C8CF8)
+private val LogWarnColor = Color(0xFFF59E0B)
+
+@Composable
+private fun coloredLogLine(line: String): AnnotatedString {
+    val colors = ZeroTheme.colors
+    val bracket = line.indexOf('[')
+    if (bracket >= 0) {
+        val close = line.indexOf(']', bracket)
+        val levelEnd = if (close > bracket) close + 1 else line.length
+        val level = line.substring(bracket, levelEnd).lowercase()
+        val levelColor = when {
+            "[error]" in level || "[fatal]" in level -> colors.danger
+            "[warning]" in level || "[warn]" in level -> LogWarnColor
+            "[debug]" in level -> colors.outline
+            else -> colors.success
+        }
+        return buildAnnotatedString {
+            val prefix = line.substring(0, bracket)
+            if (prefix.isNotBlank()) {
+                withStyle(SpanStyle(color = LogTimeColor)) { append(prefix) }
+            }
+            withStyle(SpanStyle(color = levelColor)) { append(line.substring(bracket, levelEnd)) }
+            val rest = line.substring(levelEnd)
+            if (rest.isNotEmpty()) {
+                withStyle(SpanStyle(color = colors.contentMuted)) { append(rest) }
+            }
+        }
+    }
+    // 没有 [级别] 的行按关键词整体上色，空行原样
+    val lower = line.lowercase()
+    val whole = when {
+        "error" in lower || "fatal" in lower -> colors.danger
+        "warn" in lower -> LogWarnColor
+        else -> colors.contentMuted
+    }
+    return AnnotatedString(line, SpanStyle(color = whole))
+}
+
+/** 查询日志耗时按快慢上色：<10ms 绿、<100ms 主题色、更慢红 —— 扫一眼知道谁在拖。 */
+@Composable
+private fun elapsedColor(raw: String): Color {
+    if (raw.isBlank()) return ZeroTheme.colors.contentMuted
+    val n = Regex("[-+]?\\d*\\.?\\d+").find(raw)?.value?.toDoubleOrNull()
+        ?: return ZeroTheme.colors.contentMuted
+    val lower = raw.lowercase()
+    val ms = when {
+        "\u00b5s" in lower || "\u03bcs" in lower || Regex("\\bus\\b").containsMatchIn(lower) -> n / 1000.0
+        "ns" in lower -> n / 1_000_000.0
+        "ms" in lower -> n
+        "s" in lower -> n * 1000.0
+        else -> n
+    }
+    return when {
+        ms < 10 -> ZeroTheme.colors.success
+        ms < 100 -> ZeroTheme.colors.accent
+        else -> ZeroTheme.colors.danger
+    }
+}
+
 @Composable
 private fun QueryLogCard(
     entry: QueryLogEntry,
@@ -436,29 +495,38 @@ private fun QueryLogCard(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // 时间直接摆在卡片上，不用点进详情才能看
+                    // 时间上主题色、客户端用正文色、耗时按快慢变色 —— 元信息不再一片灰
                     Text(
                         text = entry.displayTime,
                         fontSize = 12.sp,
-                        color = ZeroTheme.colors.contentMuted,
+                        color = ZeroTheme.colors.accent,
                         maxLines = 1,
                     )
                     Text(
                         text = entry.client,
                         modifier = Modifier.weight(1f),
                         fontSize = 12.sp,
-                        color = ZeroTheme.colors.contentMuted,
+                        color = ZeroTheme.colors.content,
                         maxLines = 1,
                     )
                     Text(text = entry.qType, fontSize = 12.sp, color = ZeroTheme.colors.contentMuted)
-                    Text(text = entry.elapsed, fontSize = 12.sp, color = ZeroTheme.colors.contentMuted)
+                    Text(
+                        text = entry.elapsed,
+                        fontSize = 12.sp,
+                        color = elapsedColor(entry.elapsed),
+                        maxLines = 1,
+                    )
                 }
                 if (entry.rule.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = entry.rule,
                         fontSize = 12.sp,
-                        color = ZeroTheme.colors.contentMuted,
+                        color = if (blocked) {
+                            ZeroTheme.colors.danger.copy(alpha = 0.85f)
+                        } else {
+                            ZeroTheme.colors.success.copy(alpha = 0.85f)
+                        },
                         maxLines = 1,
                     )
                 }

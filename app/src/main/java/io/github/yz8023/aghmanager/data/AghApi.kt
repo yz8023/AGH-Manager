@@ -77,6 +77,31 @@ object AghApi {
 
     fun putText(path: String, body: String): String = call(path, "PUT", body)
 
+    /**
+     * 自检专用：短超时 GET。
+     * 默认 3s/20s 的超时在自检里串行 11 次能把界面拖住几分钟（用户报的「自检卡死」），
+     * 这里给 0.8s/1.5s，配合 Shell.diagnose 的 8 秒总预算。
+     */
+    fun getQuick(path: String, connectMs: Int = 800, readMs: Int = 1_500): String {
+        if (port <= 0) throw IllegalStateException("还不知道 AGH 的端口")
+        val conn = (URL(endpoint() + path).openConnection() as HttpURLConnection).apply {
+            connectTimeout = connectMs
+            readTimeout = readMs
+            requestMethod = "GET"
+            setRequestProperty("Authorization", authHeader())
+            setRequestProperty("Accept", "application/json")
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw ApiException(code, text.take(300))
+            text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     fun obj(path: String): JSONObject = JSONObject(get(path))
 
     fun arr(path: String): JSONArray = JSONArray(get(path))

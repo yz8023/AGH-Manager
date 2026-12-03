@@ -270,6 +270,7 @@ fun RankBars(
     items: List<Pair<String, Long>>,
     modifier: Modifier = Modifier,
     barColor: Color = ZeroTheme.colors.accent,
+    barColors: List<Color> = emptyList(),
 ) {
     if (items.isEmpty()) return
     val max = items.maxOf { it.second }.coerceAtLeast(1L)
@@ -283,6 +284,7 @@ fun RankBars(
     )
     Column(modifier = modifier.fillMaxWidth()) {
         items.forEachIndexed { index, (name, count) ->
+            val hue = if (barColors.isEmpty()) barColor else barColors[index % barColors.size]
             val delay = (index * 0.06f).coerceAtMost(0.4f)
             val local = ((grow - delay) / 0.6f).coerceIn(0f, 1f)
             Column(modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
@@ -305,14 +307,14 @@ fun RankBars(
                 val w = (count.toFloat() / max) * local
                 Canvas(modifier = Modifier.fillMaxWidth().height(6.dp)) {
                     drawRoundRect(
-                        color = barColor.copy(alpha = 0.16f),
+                        color = hue.copy(alpha = 0.16f),
                         topLeft = Offset.Zero,
                         size = Size(size.width, size.height),
                         cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
                     )
                     drawRoundRect(
                         brush = Brush.horizontalGradient(
-                            listOf(barColor.copy(alpha = 0.55f), barColor),
+                            listOf(hue.copy(alpha = 0.55f), hue),
                         ),
                         topLeft = Offset.Zero,
                         size = Size((size.width * w).coerceAtLeast(0f), size.height),

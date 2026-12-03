@@ -93,14 +93,14 @@ object Shell {
     // 环境探测
     // ---------------------------------------------------------------
 
-    fun hasRoot(): Boolean = try {
-        su("id -u", 10).trim().toIntOrNull() == 0
+    fun hasRoot(timeoutSec: Int = 10): Boolean = try {
+        su("id -u", timeoutSec).trim().toIntOrNull() == 0
     } catch (_: Exception) {
         false
     }
 
-    fun moduleInstalled(): Boolean = try {
-        su("[ -d $MODULE_DIR ] && echo yes || echo no", 10).contains("yes")
+    fun moduleInstalled(timeoutSec: Int = 10): Boolean = try {
+        su("[ -d $MODULE_DIR ] && echo yes || echo no", timeoutSec).contains("yes")
     } catch (_: Exception) {
         false
     }
@@ -118,10 +118,10 @@ object Shell {
      * 现在的做法是「先取 http: 段，再取最后一个冒号后面的数字」，
      * 不依赖 sed 对 BRE 分组的实现差异（Android 是 toybox sed，跟 GNU sed 不完全一样）。
      */
-    fun detectWebPort(): Int {
-        yamlHttpAddress()?.let { return it }
+    fun detectWebPort(timeoutSec: Int = 10): Int {
+        yamlHttpAddress(timeoutSec)?.let { return it }
         return try {
-            su("grep -m1 'address:' $YAML 2>/dev/null | sed 's/.*://' | sed 's/[^0-9]//g'", 10)
+            su("grep -m1 'address:' $YAML 2>/dev/null | sed 's/.*://' | sed 's/[^0-9]//g'", timeoutSec)
                 .trim().toIntOrNull() ?: 0
         } catch (_: Exception) {
             0
@@ -129,12 +129,12 @@ object Shell {
     }
 
     /** 从 http: 段里取 address 行的端口；取不到返回 null。 */
-    private fun yamlHttpAddress(): Int? {
+    private fun yamlHttpAddress(timeoutSec: Int = 10): Int? {
         val out = try {
             su(
                 "sed -n '/^http:/,/^[^[:space:]]/p' $YAML 2>/dev/null | " +
                     "grep -m1 'address:' | sed 's/.*://' | sed 's/[^0-9]//g'",
-                10,
+                timeoutSec,
             ).trim()
         } catch (_: Exception) {
             return null
@@ -162,19 +162,19 @@ object Shell {
 
     /** DNS 监听端口。表达式照抄模块 restart.sh（只在 dns: 段里找 port:）。 */
     /** DNS 监听端口。同样不用反斜杠：先取 dns: 段，再取第一个 port: 的数字。 */
-    fun detectDnsPort(): Int {
+    fun detectDnsPort(timeoutSec: Int = 10): Int {
         val fromYaml = try {
             su(
                 "sed -n '/^dns:/,/^[^[:space:]]/p' $YAML 2>/dev/null | " +
                     "grep -m1 -E '^[[:space:]]*port:' | sed 's/.*:[[:space:]]*//' | sed 's/[^0-9]//g'",
-                10,
+                timeoutSec,
             ).trim().toIntOrNull() ?: 0
         } catch (_: Exception) {
             0
         }
         if (fromYaml > 0) return fromYaml
         return try {
-            su("grep -m1 '^redir_port=' $CONF 2>/dev/null | sed 's/.*=//' | sed 's/[^0-9]//g'", 10)
+            su("grep -m1 '^redir_port=' $CONF 2>/dev/null | sed 's/.*=//' | sed 's/[^0-9]//g'", timeoutSec)
                 .trim().toIntOrNull() ?: 0
         } catch (_: Exception) {
             0
@@ -183,11 +183,11 @@ object Shell {
 
     /** iptables 实际把 53 劫持到哪个端口。跟 DNS 端口不一致就是断网元凶。 */
     /** iptables 实际把 53 劫持到哪个端口。跟 DNS 端口不一致就是断网元凶。 */
-    fun detectHijackPort(): Int = try {
+    fun detectHijackPort(timeoutSec: Int = 10): Int = try {
         su(
             "iptables -t nat -S ADGUARD 2>/dev/null | " +
                 "grep -m1 -e '--to-ports' | sed 's/.*--to-ports //' | sed 's/[^0-9]//g'",
-            10,
+            timeoutSec,
         ).trim().toIntOrNull() ?: 0
     } catch (_: Exception) {
         0
@@ -196,20 +196,20 @@ object Shell {
     /**
      * AGH 在不在跑。用模块自己那套扫 /proc 的办法，不依赖 ps（部分 ROM 的 ps 很残）。
      */
-    fun aghRunning(): Boolean = try {
+    fun aghRunning(timeoutSec: Int = 10): Boolean = try {
         // 之前多写了一层转义，实际发出去的是字面引号，文件名带引号必然打不开，
         // 这个函数恒为 false。现在整个命令里没有反斜杠，$p 正常展开。
         su(
             "for p in /proc/[0-9]*; do " +
                 "grep -q '$BIN' \$p/cmdline 2>/dev/null && { echo yes; break; }; done",
-            10,
+            timeoutSec,
         ).contains("yes")
     } catch (_: Exception) {
         false
     }
 
-    fun boxRunning(): Boolean = try {
-        su("pidof mihomo clash sing-box box >/dev/null 2>&1 && echo yes || echo no", 10).contains("yes")
+    fun boxRunning(timeoutSec: Int = 10): Boolean = try {
+        su("pidof mihomo clash sing-box box >/dev/null 2>&1 && echo yes || echo no", timeoutSec).contains("yes")
     } catch (_: Exception) {
         false
     }
@@ -430,32 +430,59 @@ object Shell {
         "更新失败：${e.message?.take(120)}"
     }
 
-    fun tailLog(lines: Int = 150): String = try {
-        su("tail -n $lines $AGH_LOG 2>/dev/null || echo '(读不到日志)'", 15)
+    fun tailLog(lines: Int = 150, timeoutSec: Int = 15): String = try {
+        su("tail -n $lines $AGH_LOG 2>/dev/null || echo '(读不到日志)'", timeoutSec)
     } catch (e: Exception) {
         "读日志失败：${e.message}"
     }
 
-    /** 一键自检：把排障需要的信息全拼成一段可以直接发出去的文本。 */
-    fun diagnose(): String {
+    /**
+     * 一键自检：把排障需要的信息全拼成一段可以直接发出去的文本。
+     *
+     * **整个自检硬性 8 秒封顶**（deadline 预算）：每个 su 最长 4 秒、接口探测用
+     * [AghApi.getQuick] 短超时，到点立刻收尾。以前每步都按默认 10~20 秒串行跑，
+     * AGH 半死不活时能跑好几分钟 —— busy 一直为 true，页面像卡死（用户报的
+     * 「只有 dock 栏能点」）。onProgress 分阶段回调，让用户看到它在动。
+     */
+    fun diagnose(onProgress: ((String) -> Unit)? = null): String {
+        val deadline = System.currentTimeMillis() + 8_000
+        fun remainSec() = ((deadline - System.currentTimeMillis()) / 1000).toInt().coerceIn(1, 4)
+        fun expired() = System.currentTimeMillis() >= deadline
+        fun wrap(sb: StringBuilder): String {
+            sb.appendLine("（自检时间预算 8 秒用完，剩余检查已跳过）")
+            return sb.toString()
+        }
+
         val sb = StringBuilder()
         sb.appendLine("=== AGH 自检 ===")
         sb.appendLine("时间: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA).format(java.util.Date())}")
-        sb.appendLine("root: ${if (hasRoot()) "有" else "没有"}")
-        sb.appendLine("模块: ${if (moduleInstalled()) "已安装" else "未安装"}")
-        sb.appendLine("AGH 进程: ${if (aghRunning()) "在跑" else "没跑"}")
-        sb.appendLine("代理进程: ${if (boxRunning()) "在跑" else "没跑"}")
-        val web = detectWebPort()
-        val dns = detectDnsPort()
-        val hij = detectHijackPort()
+        onProgress?.invoke("检查环境")
+        sb.appendLine("root: ${if (hasRoot(remainSec())) "有" else "没有"}")
+        if (expired()) return wrap(sb)
+        sb.appendLine("模块: ${if (moduleInstalled(remainSec())) "已安装" else "未安装"}")
+        if (expired()) return wrap(sb)
+        sb.appendLine("AGH 进程: ${if (aghRunning(remainSec())) "在跑" else "没跑"}")
+        if (expired()) return wrap(sb)
+        sb.appendLine("代理进程: ${if (boxRunning(remainSec())) "在跑" else "没跑"}")
+        if (expired()) return wrap(sb)
+
+        onProgress?.invoke("探测端口")
+        val web = detectWebPort(remainSec())
+        if (expired()) return wrap(sb)
+        val dns = detectDnsPort(remainSec())
+        if (expired()) return wrap(sb)
+        val hij = detectHijackPort(remainSec())
         sb.appendLine("网页端口: $web")
         sb.appendLine("DNS 端口: $dns")
         sb.appendLine("iptables 劫持端口: $hij")
         sb.appendLine("端口一致: ${if (dns == hij && dns != 0) "是" else "否 ← 不一致会断网"}")
-        if (!aghRunning() && hij > 0) {
+        if (hij > 0 && !aghRunning(remainSec())) {
             sb.appendLine("⚠️ AGH 没在跑但劫持还在 —— 这就是断网的原因，用 App 里的「紧急恢复网络」")
         }
+        if (expired()) return wrap(sb)
         sb.appendLine()
+
+        onProgress?.invoke("探测接口")
         sb.appendLine("--- 接口探测 ---")
         AghApi.port = web
         for (p in listOf(
@@ -464,8 +491,9 @@ object Shell {
             "/control/rewrite/list", "/control/tls/status", "/control/access/list",
             "/control/dhcp/status", "/control/blocked_services/all",
         )) {
+            if (expired()) return wrap(sb)
             val r = try {
-                "OK (${AghApi.get(p).length} 字节)"
+                "OK (${AghApi.getQuick(p).length} 字节)"
             } catch (e: Exception) {
                 when (e) {
                     is ApiException -> "HTTP ${e.code}"
@@ -475,8 +503,9 @@ object Shell {
             sb.appendLine("$p -> $r")
         }
         sb.appendLine()
+        onProgress?.invoke("读取日志")
         sb.appendLine("--- 日志尾部 ---")
-        sb.appendLine(tailLog(40))
+        sb.appendLine(if (expired()) "（超预算，已跳过）" else tailLog(40, remainSec()))
         return sb.toString()
     }
 }

@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -56,6 +57,7 @@ import io.github.yz8023.aghmanager.feature.agh.ConnBanner
 import io.github.yz8023.aghmanager.feature.agh.CountUpText
 import io.github.yz8023.aghmanager.feature.agh.KeyValueRow
 import io.github.yz8023.aghmanager.feature.agh.QueryBars
+import io.github.yz8023.aghmanager.feature.agh.RankBars
 import io.github.yz8023.aghmanager.feature.agh.RatioDonut
 import io.github.yz8023.aghmanager.feature.agh.SkeletonBar
 import io.github.yz8023.aghmanager.feature.agh.shimmer
@@ -162,6 +164,11 @@ fun HomeScreen(
                         ChartSkeleton()
                     } else {
                         StatsChartCard(stats, modifier = Modifier.itemEntrance(1))
+                    }
+                }
+                if (!loading && stats.queryTypes.isNotEmpty()) {
+                    item {
+                        QueryTypesCard(stats, modifier = Modifier.itemEntrance(4))
                     }
                 }
 
@@ -354,6 +361,54 @@ private fun StatsChartCard(stats: StatsInfo, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * 平均耗时统一换算成 ms 显示。
+ * AGH 的 time_units 会随量级变（s / ms / us / ns），直接拼单位一会儿秒一会儿微秒；
+ * 用户要求一律 ms，小数位按量级自适应，免得出现 "0.00 ms"。
+ */
+private fun avgMsText(stats: StatsInfo): String {
+    val ms = when (stats.timeUnits.trim().lowercase()) {
+        "s", "sec", "secs", "second", "seconds" -> stats.avgProcessingTime * 1000.0
+        "us", "\u00b5s", "\u03bcs" -> stats.avgProcessingTime / 1000.0
+        "ns", "nanoseconds" -> stats.avgProcessingTime / 1_000_000.0
+        else -> stats.avgProcessingTime
+    }
+    val text = when {
+        ms >= 100 -> "%.0f".format(ms)
+        ms >= 10 -> "%.1f".format(ms)
+        ms >= 1 -> "%.2f".format(ms)
+        ms >= 0.01 -> "%.3f".format(ms)
+        else -> "%.4f".format(ms)
+    }
+    return "$text ms"
+}
+
+/** 查询类型分布：多色横条图（A / AAAA / CNAME …），比纯数字排行更直观。 */
+@Composable
+private fun QueryTypesCard(stats: StatsInfo, modifier: Modifier = Modifier) {
+    Card(modifier = modifier.then(AghCardModifier)) {
+        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+            Text(
+                text = stringResource(R.string.home_top_types),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = ZeroTheme.colors.content,
+            )
+            Spacer(Modifier.height(12.dp))
+            RankBars(
+                items = stats.queryTypes.take(6),
+                barColors = listOf(
+                    ZeroTheme.colors.accent,
+                    Color(0xFF8B5CF6),
+                    ZeroTheme.colors.success,
+                    Color(0xFFF59E0B),
+                    Color(0xFF06B6D4),
+                ),
+            )
+        }
+    }
+}
+
 /** 四个统计格，数字带滚动动画。 */
 @Composable
 private fun StatsGrid(stats: StatsInfo, modifier: Modifier = Modifier) {
@@ -373,7 +428,7 @@ private fun StatsGrid(stats: StatsInfo, modifier: Modifier = Modifier) {
                             CountUpText(
                                 value = value,
                                 fontSize = 26.sp,
-                                compact = true,
+                                compact = false,
                                 color = ZeroTheme.colors.content,
                             )
                             Spacer(Modifier.height(5.dp))
@@ -420,7 +475,7 @@ private fun StatsGrid(stats: StatsInfo, modifier: Modifier = Modifier) {
                                 .padding(horizontal = 18.dp, vertical = 16.dp),
                         ) {
                             Text(
-                                text = "${"%.2f".format(stats.avgProcessingTime)} ${stats.timeUnits}",
+                                text = avgMsText(stats),
                                 fontSize = 26.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = ZeroTheme.colors.content,

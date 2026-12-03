@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.yz8023.aghmanager"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 19
-        versionName = "2.8.6"
+        versionCode = 20
+        versionName = "2.8.7"
 
         // 只出 arm64：root 场景下 2026 年的真机几乎全是 arm64，
         // 四套 ABI 的 libandroidx.graphics.path.so（37KB）只留这一套（10KB）。

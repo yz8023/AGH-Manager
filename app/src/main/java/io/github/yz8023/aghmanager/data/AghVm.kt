@@ -653,13 +653,16 @@ class AghVm : ViewModel() {
     fun loadLog() = act("读取日志") {
         val text = Shell.tailLog()
         _lastLog.value = text
-        text
+        // 短提示：整段日志进 snackbar 会盖满全屏（几百行），全文在「运行日志」卡里看
+        "日志已读取（${text.lines().size} 行）"
     }
 
     fun diagnose() = act("自检") {
-        val text = Shell.diagnose()
+        // 8 秒封顶 + 分阶段进度（见 Shell.diagnose）；结果全文放「运行日志」卡，
+        // snackbar 只给一句话 —— 以前整段文本进 snackbar 盖住全屏，只剩 dock 能点
+        val text = Shell.diagnose { phase -> _message.value = "自检：$phase" }
         _lastLog.value = text
-        text
+        "自检完成（${text.lines().size} 行），完整结果见「日志 → 运行日志」"
     }
 
     /** 防护总开关 */

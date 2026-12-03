@@ -418,6 +418,7 @@
     <string name="home_chart_ratio_sub">拦截 / 总数</string>
     <string name="home_top_queried">查询最多的域名</string>
     <string name="home_top_clients">最活跃的客户端</string>
+    <string name="home_top_types">查询类型分布</string>
     <string name="filter_blocklist_section">DNS 黑名单</string>
     <string name="filter_allowlist_section">DNS 白名单</string>
     <string name="filter_add_url">添加订阅</string>

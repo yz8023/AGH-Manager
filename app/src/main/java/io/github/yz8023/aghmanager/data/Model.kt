@@ -55,6 +55,7 @@ data class StatsInfo(
     val topBlockedDomains: List<Pair<String, Long>> = emptyList(),
     val topClients: List<Pair<String, Long>> = emptyList(),
     val topUpstreams: List<Pair<String, Long>> = emptyList(),
+    val queryTypes: List<Pair<String, Long>> = emptyList(),
 ) {
     val blockedRatio: Float
         get() = if (numDnsQueries == 0L) 0f else numBlockedFiltering.toFloat() / numDnsQueries
@@ -89,6 +90,24 @@ data class StatsInfo(
             }
         }
 
+        /** query_types 是对象映射 {"A": 123}；老版本可能给数组，两种都认。 */
+        private fun typeCounts(o: JSONObject, key: String): List<Pair<String, Long>> {
+            val obj = o.optJSONObject(key) ?: return pairs(o, key)
+            val names = obj.names() ?: return emptyList()
+            val out = mutableListOf<Pair<String, Long>>()
+            for (i in 0 until names.length()) {
+                val k = names.optString(i)
+                val v = obj.opt(k)
+                val num = when (v) {
+                    is Number -> v.toLong()
+                    is String -> v.toLongOrNull()
+                    else -> null
+                }
+                if (k.isNotBlank() && num != null) out += k to num
+            }
+            return out.sortedByDescending { it.second }
+        }
+
         fun parse(o: JSONObject) = StatsInfo(
             numDnsQueries = o.l("num_dns_queries"),
             numBlockedFiltering = o.l("num_blocked_filtering"),
@@ -102,6 +121,7 @@ data class StatsInfo(
             topBlockedDomains = pairs(o, "top_blocked_domains"),
             topClients = pairs(o, "top_clients"),
             topUpstreams = pairs(o, "top_upstreams_responses"),
+            queryTypes = typeCounts(o, "query_types"),
         )
     }
 }
