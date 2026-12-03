@@ -25,7 +25,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -80,6 +79,7 @@ import io.github.yz8023.aghmanager.data.AghVm
 import io.github.yz8023.aghmanager.data.Conn
 import io.github.yz8023.aghmanager.data.Prefs
 import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
+import io.github.yz8023.aghmanager.feature.agh.detectReliableDoubleTap
 import io.github.yz8023.aghmanager.feature.agh.connLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -186,8 +186,11 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
     // 注入必须用 CSS 像素（≈dp）；用设备像素会被 WebView 按 density 放大两三倍。
     val topInsetCssPx = statusTop.value.roundToInt()
     // 交互热区：系统状态栏的窗口会吃掉自己区域的触摸，只盖状态栏的话双击永远收不到 ——
-    // 必须往下多伸 24dp（透明、不影响页面视觉），双击这块 = 切回原生。
-    val stripHeight = statusTop + 24.dp
+    // 必须往下伸出状态栏（48dp，原24dp 太窄难触发；透明、不影响页面视觉），
+    // 双击这块 = 切回原生。判定用 detectReliableDoubleTap：不吞单击（网页头部
+    // 按钮照常点），确认第二击才消费（网页不会连带触发双击缩放）。
+    val stripHeight = statusTop + 48.dp
+    val switchToNative = rememberUpdatedState(onSwitchToNative)
 
     // 超时兜底：20 秒没走完 onPageFinished 就报错，免得白屏一直转。
     LaunchedEffect(url, pageState) {
@@ -312,7 +315,7 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
                 .fillMaxWidth()
                 .height(stripHeight)
                 .pointerInput(Unit) {
-                    detectTapGestures(onDoubleTap = { onSwitchToNative() })
+                    detectReliableDoubleTap { switchToNative.value() }
                 },
         ) {
             val barAlpha by animateFloatAsState(

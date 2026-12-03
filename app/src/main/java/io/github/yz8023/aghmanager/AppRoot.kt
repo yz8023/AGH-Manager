@@ -1,7 +1,6 @@
 package io.github.yz8023.aghmanager
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
@@ -16,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -32,6 +32,7 @@ import io.github.yz8023.aghmanager.data.AghVm
 import io.github.yz8023.aghmanager.data.Prefs
 import io.github.yz8023.aghmanager.data.StartPage
 import io.github.yz8023.aghmanager.feature.agh.SnackbarBridge
+import io.github.yz8023.aghmanager.feature.agh.detectReliableDoubleTap
 import io.github.yz8023.aghmanager.feature.main.MainScreen
 import io.github.yz8023.aghmanager.feature.manage.AccessPage
 import io.github.yz8023.aghmanager.feature.manage.ClientsPage
@@ -203,15 +204,19 @@ private fun AppNavGraph(pageTransition: PageTransition, onOpenWeb: () -> Unit) {
         }
     }
 
-        // 顶部热区：双击切到网页版 —— 与网页版「双击顶部切回原生」对称（同样要伸出状态栏下方才能收到触摸）
+        // 顶部热区：双击切到网页版 —— 与网页版「双击顶部切回原生」对称。
+        // 高度 = 状态栏 + 48dp（原24dp 太窄：状态栏吃掉上方、剩下一条很难点中）。
+        // 判定用 detectReliableDoubleTap：不理会按钮对触摸的消费（原实现里两侧
+        // 返回键/动作键会把第一击吃掉，只剩标题区能成双击）、双击窗口更宽、不吞单击。
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val openWeb = rememberUpdatedState(onOpenWeb)
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .height(statusTop + 24.dp)
-                .pointerInput(onOpenWeb) {
-                    detectTapGestures(onDoubleTap = { onOpenWeb() })
+                .height(statusTop + 48.dp)
+                .pointerInput(Unit) {
+                    detectReliableDoubleTap { openWeb.value() }
                 },
         )
     }

@@ -1,6 +1,8 @@
 package io.github.yz8023.aghmanager.feature.agh
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,11 +23,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.hypot
 import com.zeroui.kit.components.Card
 import com.zeroui.kit.components.Icon
 import com.zeroui.kit.components.Text
@@ -38,6 +45,78 @@ import top.yukonga.miuix.kmp.basic.SnackbarHostState
 
 /** 卡片左右留白，和 ZeroUI 的列表页保持一致。 */
 val AghCardModifier: Modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+
+/**
+ * 顶部「双击切换」手势 —— 比系统默认宽容，且**绝不吞掉单击**。
+ *
+ * 用户反馈：双击只有顶部正中能触发，其他位置很难成。根因有两个：
+ * 1. 热区与页面顶栏重叠，两侧是返回键 / 动作键 —— 它们会消费触摸事件，
+ *    而 `detectTapGestures` 的 `waitForUpOrCancellation` 见到「已消费」就把
+ *    第一击当取消丢掉，双击永远凑不齐；正中是标题区（无人消费）所以能成。
+ * 2. 系统状态栏吃掉上方区域，热区只有 24dp 一条；系统双击窗口 300ms、
+ *    落点间距要求也太严，顶边手指容易滚出去。
+ *
+ * 这里改为：只用**自己的**位移 / 时长判断是不是一次干净的点击，不理会其他节点
+ * 的消费；双击窗口放宽到 400ms、两次落点允许相距 100dp；单击 / 滚动 / 长按全部
+ * 原样透传 —— 只有确认是「第二次点击」时才消费 down（网页端因此不会连带触发
+ * 双击缩放，按钮也不会响应第二击）。
+ *
+ * 已知副作用：直接在按钮上双击 = 按钮响应第一击 + 触发切换（第一击无法事后撤回）。
+ */
+suspend fun PointerInputScope.detectReliableDoubleTap(onDoubleTap: () -> Unit) {
+    val timeoutMs = 400L
+    val doubleTapSlopPx = 100.dp.toPx()
+    val touchSlopPx = viewConfiguration.touchSlop
+    val maxTapDurationMs = 400L
+    awaitEachGesture {
+        var lastUpUptime = Long.MIN_VALUE / 2
+        var lastUpPos = Offset.Zero
+        while (true) {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val isSecond =
+                down.uptimeMillis - lastUpUptime in 0..timeoutMs &&
+                    hypot(
+                        (down.position.x - lastUpPos.x).toDouble(),
+                        (down.position.y - lastUpPos.y).toDouble(),
+                    ) <= doubleTapSlopPx
+            if (isSecond) down.consume()
+            val startPos = down.position
+            var up: PointerInputChange? = null
+            var cleanTap = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (change.previousPressed && !change.pressed) {
+                    up = change
+                    val moved = hypot(
+                        (change.position.x - startPos.x).toDouble(),
+                        (change.position.y - startPos.y).toDouble(),
+                    )
+                    val duration = change.uptimeMillis - down.uptimeMillis
+                    cleanTap = moved <= touchSlopPx && duration in 0..maxTapDurationMs
+                    break
+                }
+                if (!change.pressed) break
+                val moved = hypot(
+                    (change.position.x - startPos.x).toDouble(),
+                    (change.position.y - startPos.y).toDouble(),
+                )
+                if (moved > touchSlopPx) break
+            }
+            val released = up
+            if (isSecond && cleanTap && released != null) {
+                if (!released.isConsumed) released.consume()
+                lastUpUptime = Long.MIN_VALUE / 2
+                onDoubleTap()
+            } else if (cleanTap && released != null) {
+                lastUpUptime = released.uptimeMillis
+                lastUpPos = released.position
+            } else {
+                lastUpUptime = Long.MIN_VALUE / 2
+            }
+        }
+    }
+}
 
 /** 把 VM 的一次性提示转发到当前页的 Snackbar。 */
 @Composable
