@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.zeroui.kit.theme.DarkMode
 import com.zeroui.kit.theme.UiStyle
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -220,7 +221,23 @@ class AghVm : ViewModel() {
     fun startOnce() {
         if (started) return
         started = true
-        detect()
+        // 秒开：上次连上的端口还在凭据里，就先按「已连接」直接进主界面，
+        // 后台立刻用 detect(quiet) 校验；连不上才回落到正常的连接流程。
+        // 用户感知从「每次先转几秒」变成「打开即用」。
+        val port = Prefs.portOverride.takeIf { it > 0 } ?: Prefs.lastPort.takeIf { it > 0 }
+        if (port != null) {
+            AghApi.port = port
+            AghApi.user = Prefs.user
+            AghApi.pass = Prefs.pass
+            _webUrl.value = "http://127.0.0.1:$port/"
+            _dnsPort.value = Prefs.lastDnsPort
+            _hijackPort.value = Prefs.lastHijackPort
+            _conn.value = Conn.OK
+            _message.value = "已连接 127.0.0.1:$port"
+            detect(quiet = true)
+        } else {
+            detect()
+        }
     }
 
     /**
@@ -296,19 +313,31 @@ class AghVm : ViewModel() {
      *  并发跑会互相覆盖端口和 webUrl，表现为「时好时坏、进不去」。 */
     private val _detecting = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    fun detect() {
+    fun detect(quiet: Boolean = false) {
         if (!_detecting.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
-                _busy.value = true
-                _conn.value = Conn.DETECTING
-                _message.value = "正在连接…"
+                // 乐观模式（quiet）且当前已连接：保持 OK，不把首屏打回骨架；
+                // 只有快路径也连不上时才回落到 DETECTING 走完整探测。
+                val quietOk = quiet && _conn.value == Conn.OK
+                if (!quietOk) {
+                    _busy.value = true
+                    _conn.value = Conn.DETECTING
+                    _message.value = "正在连接…"
+                }
 
                 // 候选端口：手动覆盖优先，其次上次记住的。两个都试，别只试一个。
                 val candidates = listOfNotNull(
                     Prefs.portOverride.takeIf { it > 0 },
                     Prefs.lastPort.takeIf { it > 0 },
                 ).distinct()
+
+                // root 探测与快路径并行开跑：快路径没中时 su 已经在半路上了，
+                // 命中时这趟结果直接复用（后台刷端口真值），全程不多花一次 su。
+                val probeDeferred = async(Dispatchers.IO) {
+                    runCatching { Shell.probeAll() }.getOrNull()
+                }
+
                 var sawAuthFail = false
                 var authFailPort = 0
                 for (cached in candidates) {
@@ -325,9 +354,9 @@ class AghVm : ViewModel() {
                             _webUrl.value = "http://127.0.0.1:$cached/"
                             _message.value = "已连接 127.0.0.1:$cached"
                             loadAll()
-                            // 首屏已经出来了，再悄悄补一次 root 探测，
-                            // 把 DNS 端口 / 劫持端口 / 进程状态刷新成真值。
-                            verifyInBackground()
+                            // 首屏已经出来了，把 root 探测结果在后台应用掉，
+                            // DNS 端口 / 劫持端口 / 进程状态刷成真值。
+                            viewModelScope.launch { applyProbe(probeDeferred.await()) }
                             return@launch
                         }
                         hit.authFailed -> {
@@ -349,7 +378,13 @@ class AghVm : ViewModel() {
                     return@launch
                 }
 
-                val result: Pair<Conn, String> = withContext(Dispatchers.IO) { slowDetect() }
+                // 快路径没中（端口变了 / AGH 重启过）：这时才把 UI 打回「连接中」。
+                if (quietOk) {
+                    _busy.value = true
+                    _conn.value = Conn.DETECTING
+                    _message.value = "正在连接…"
+                }
+                val result: Pair<Conn, String> = withContext(Dispatchers.IO) { slowDetect(probeDeferred) }
                 _busy.value = false
                 _conn.value = result.first
                 _message.value = result.second
@@ -383,8 +418,8 @@ class AghVm : ViewModel() {
     }
 
     /** 慢路径：一次 su 拿全信息，再发一个 HTTP 确认接口通。 */
-    private fun slowDetect(): Pair<Conn, String> = try {
-        val probe = Shell.probeAll()
+    private suspend fun slowDetect(probeDeferred: Deferred<Shell.EnvProbe?>): Pair<Conn, String> = try {
+        val probe = probeDeferred.await() ?: Shell.probeAll()
         if (!probe.root) {
             return Conn.NO_ROOT to
                 "没有拿到 root 权限。\n首次打开请在 root 授权弹窗里点「允许」，然后点重试。\n" +
@@ -451,23 +486,19 @@ class AghVm : ViewModel() {
      * 这一趟在后台跑，不阻塞首屏。发现端口换了就静默切过去 ——
      * 反正接口是通的，没必要打断用户去弹一次「重新连接」。
      */
-    private fun verifyInBackground() {
-        viewModelScope.launch {
-            val probe = withContext(Dispatchers.IO) {
-                runCatching { Shell.probeAll() }.getOrNull()
-            } ?: return@launch
-            _aghRunning.value = probe.running
-            _dnsPort.value = probe.dnsPort
-            _hijackPort.value = probe.hijackPort
-            if (probe.dnsPort > 0) Prefs.lastDnsPort = probe.dnsPort
-            if (probe.hijackPort > 0) Prefs.lastHijackPort = probe.hijackPort
-            if (probe.webPort > 0 && probe.webPort != AghApi.port) {
-                AghApi.port = probe.webPort
-                Prefs.lastPort = probe.webPort
-                _webUrl.value = "http://127.0.0.1:${probe.webPort}/"
-                withContext(Dispatchers.IO) {
-                    runCatching { _status.value = StatusInfo.parse(AghApi.obj("/control/status")) }
-                }
+    private suspend fun applyProbe(probe: Shell.EnvProbe?) {
+        if (probe == null) return
+        _aghRunning.value = probe.running
+        _dnsPort.value = probe.dnsPort
+        _hijackPort.value = probe.hijackPort
+        if (probe.dnsPort > 0) Prefs.lastDnsPort = probe.dnsPort
+        if (probe.hijackPort > 0) Prefs.lastHijackPort = probe.hijackPort
+        if (probe.webPort > 0 && probe.webPort != AghApi.port) {
+            AghApi.port = probe.webPort
+            Prefs.lastPort = probe.webPort
+            _webUrl.value = "http://127.0.0.1:${probe.webPort}/"
+            withContext(Dispatchers.IO) {
+                runCatching { _status.value = StatusInfo.parse(AghApi.obj("/control/status")) }
             }
         }
     }

@@ -114,7 +114,7 @@ fun HomeScreen(
     ) { padding ->
         PullToRefresh(
             isRefreshing = busy,
-            onRefresh = vm::detect,
+            onRefresh = { vm.detect() },
             state = pullState,
             contentPadding = padding,
         ) {
@@ -129,7 +129,7 @@ fun HomeScreen(
                         dnsAddress = status.dnsAddress,
                         dnsPort = status.dnsPort,
                         stats = stats,
-                        onRefresh = vm::detect,
+                        onRefresh = { vm.detect() },
                         modifier = Modifier.itemEntrance(0),
                     )
                 }
@@ -140,7 +140,7 @@ fun HomeScreen(
                         enter = fadeIn() + expandVertically(),
                         exit = fadeOut() + shrinkVertically(),
                     ) {
-                        ConnBanner(conn = conn, message = message, onRetry = vm::detect)
+                        ConnBanner(conn = conn, message = message, onRetry = { vm.detect() })
                     }
                 }
 

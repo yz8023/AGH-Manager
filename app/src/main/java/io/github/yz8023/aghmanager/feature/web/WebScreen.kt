@@ -34,7 +34,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -113,7 +118,7 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
     var pageProgress by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    LaunchedEffect(Unit) { vm.detect() }
+    LaunchedEffect(Unit) { vm.detect(quiet = true) }
 
     // 超时兜底：20 秒没走完 onPageFinished 就报错，免得白屏一直转。
     LaunchedEffect(url, pageState) {
@@ -133,7 +138,7 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
                         conn = conn,
                         busy = busy,
                         message = message,
-                        onRetry = vm::detect,
+                        onRetry = { vm.detect() },
                         onSwitchToNative = onSwitchToNative,
                     )
                 }
@@ -182,7 +187,10 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
                 },
                 onProgress = { pageProgress = it },
                 onAttach = { webViewRef = it },
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    // 整页下移避开状态栏：AGH 网页左上角的设置按钮之前被状态栏压住点不到
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
             )
         }
 
@@ -195,6 +203,8 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    // 进度条也移到状态栏之下，贴着系统栏后面看不见
+                    .windowInsetsPadding(WindowInsets.statusBars)
                     .fillMaxWidth()
                     .height(3.dp)
                     .background(ZeroTheme.colors.card.copy(alpha = 0.55f)),
@@ -213,6 +223,8 @@ fun WebScreen(onSwitchToNative: () -> Unit) {
         Row(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                // 手势条 / 三键导航之上再留 28dp，悬浮胶囊不被导航条压住
+                .windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(end = 16.dp, bottom = 28.dp)
                 .clip(RoundedCornerShape(50))
                 .background(ZeroTheme.colors.card.copy(alpha = 0.94f))

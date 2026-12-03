@@ -85,7 +85,7 @@ fun ToolsScreen(
             contentPadding = aghContentPadding(padding),
         ) {
             if (conn.failed) {
-                item { ConnBanner(conn = conn, message = message, onRetry = vm::detect) }
+                item { ConnBanner(conn = conn, message = message, onRetry = { vm.detect() }) }
             }
 
             // ---------------- AGH 设置（对应网页端侧边栏 Settings） ----------------

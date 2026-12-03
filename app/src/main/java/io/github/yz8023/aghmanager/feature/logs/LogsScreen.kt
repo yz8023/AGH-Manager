@@ -121,7 +121,7 @@ fun LogsScreen(bottomPadding: Dp) {
                 contentPadding = aghContentPadding(padding),
             ) {
                 if (conn.failed) {
-                    item { ConnBanner(conn = conn, message = message, onRetry = vm::detect) }
+                    item { ConnBanner(conn = conn, message = message, onRetry = { vm.detect() }) }
                 }
 
                 item {
