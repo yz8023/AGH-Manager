@@ -99,6 +99,7 @@ fun CountUpText(
     color: androidx.compose.ui.graphics.Color = ZeroTheme.colors.content,
     suffix: String = "",
     compact: Boolean = false,
+    grouped: Boolean = false,
 ) {
     val reduced = LocalReducedMotion.current
     val target = value.toFloat()
@@ -107,8 +108,14 @@ fun CountUpText(
         animationSpec = tween(durationMillis = if (reduced) 0 else 800, easing = FastOutSlowInEasing),
         label = "countUp",
     )
+    val shown = animated.toLong()
+    val base = when {
+        compact -> compactNumber(shown)
+        grouped -> "%,d".format(shown)
+        else -> shown.toString()
+    }
     Text(
-        text = (if (compact) compactNumber(animated.toLong()) else animated.toLong().toString()) + suffix,
+        text = base + suffix,
         modifier = modifier,
         fontSize = fontSize,
         fontWeight = fontWeight,

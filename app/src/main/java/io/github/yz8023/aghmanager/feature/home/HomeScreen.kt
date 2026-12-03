@@ -1,6 +1,7 @@
 package io.github.yz8023.aghmanager.feature.home
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,18 +20,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.material3.Text as M3Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -361,26 +369,28 @@ private fun StatsChartCard(stats: StatsInfo, modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * 平均耗时统一换算成 ms 显示。
- * AGH 的 time_units 会随量级变（s / ms / us / ns），直接拼单位一会儿秒一会儿微秒；
- * 用户要求一律 ms，小数位按量级自适应，免得出现 "0.00 ms"。
- */
-private fun avgMsText(stats: StatsInfo): String {
-    val ms = when (stats.timeUnits.trim().lowercase()) {
-        "s", "sec", "secs", "second", "seconds" -> stats.avgProcessingTime * 1000.0
-        "us", "\u00b5s", "\u03bcs" -> stats.avgProcessingTime / 1000.0
-        "ns", "nanoseconds" -> stats.avgProcessingTime / 1_000_000.0
-        else -> stats.avgProcessingTime
-    }
-    val text = when {
-        ms >= 100 -> "%.0f".format(ms)
-        ms >= 10 -> "%.1f".format(ms)
-        ms >= 1 -> "%.2f".format(ms)
-        ms >= 0.01 -> "%.3f".format(ms)
-        else -> "%.4f".format(ms)
-    }
-    return "$text ms"
+/** 平均耗时换算成毫秒。AGH 的 time_units 会随量级变（s / ms / us / ns），统一成 ms 才好比较。 */
+private fun avgMsValue(stats: StatsInfo): Double = when (stats.timeUnits.trim().lowercase()) {
+    "s", "sec", "secs", "second", "seconds" -> stats.avgProcessingTime * 1000.0
+    "us", "\u00b5s", "\u03bcs" -> stats.avgProcessingTime / 1000.0
+    "ns", "nanoseconds" -> stats.avgProcessingTime / 1_000_000.0
+    else -> stats.avgProcessingTime
+}
+
+/** ms 数字按量级自适应小数位，免得出现 "0.00 ms" 这种空样子。 */
+private fun msText(ms: Double): String = when {
+    ms >= 100 -> "%.0f".format(ms)
+    ms >= 10 -> "%.1f".format(ms)
+    ms >= 1 -> "%.2f".format(ms)
+    ms >= 0.01 -> "%.3f".format(ms)
+    else -> "%.4f".format(ms)
+}
+
+/** 数字越长字号越小：精确值不缩写，也不会把格子撑破。 */
+private fun statValueSize(digits: Int): TextUnit = when {
+    digits > 10 -> 19.sp
+    digits > 8 -> 22.sp
+    else -> 26.sp
 }
 
 /** 查询类型分布：多色横条图（A / AAAA / CNAME …），比纯数字排行更直观。 */
@@ -409,89 +419,188 @@ private fun QueryTypesCard(stats: StatsInfo, modifier: Modifier = Modifier) {
     }
 }
 
-/** 四个统计格，数字带滚动动画。 */
+/** 单个统计格：大数字 + 圆点标签，可选底部微图（进度条 / 速度徽标）。 */
 @Composable
-private fun StatsGrid(stats: StatsInfo, modifier: Modifier = Modifier) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        listOf(
-            stringResource(R.string.stat_queries) to stats.numDnsQueries,
-            stringResource(R.string.stat_blocked) to stats.numBlockedFiltering,
-        ).chunked(2).forEachIndexed { rowIndex, row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                row.forEachIndexed { colIndex, (label, value) ->
-                    Card(modifier = Modifier.weight(1f)) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 16.dp),
-                        ) {
-                            CountUpText(
-                                value = value,
-                                fontSize = 26.sp,
-                                compact = false,
-                                color = ZeroTheme.colors.content,
-                            )
-                            Spacer(Modifier.height(5.dp))
-                            Text(
-                                text = label,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = ZeroTheme.colors.contentMuted,
-                                maxLines = 1,
-                            )
-                        }
-                    }
+private fun StatCell(
+    label: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    slot: (@Composable () -> Unit)? = null,
+    value: @Composable () -> Unit,
+) {
+    Card(modifier = modifier) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp)) {
+            // 数字行统一 34dp 底对齐：字号长短不一，标签也能横向成线
+            Box(modifier = Modifier.height(34.dp), contentAlignment = Alignment.BottomStart) {
+                value()
+            }
+            Spacer(Modifier.height(5.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(accent),
+                )
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    text = label,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = ZeroTheme.colors.contentMuted,
+                    maxLines = 1,
+                )
+            }
+            if (slot != null) {
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(20.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    slot()
                 }
             }
-            if (rowIndex == 0) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Card(modifier = Modifier.weight(1f)) {
-                        Column(
+        }
+    }
+}
+
+/**
+ * 四个统计格，数字带滚动动画。
+ *
+ * v2.8.8 观感升级：数值按语义上色（查询蓝 / 拦截红 / 耗时按快慢）、
+ * 千分位分组、单位小字、标签前圆点；拦截率带迷你进度条、平均耗时带速度徽标。
+ * 之前四格全是「黑数字 + 灰标签」，一片平。
+ */
+@Composable
+private fun StatsGrid(stats: StatsInfo, modifier: Modifier = Modifier) {
+    val colors = ZeroTheme.colors
+    val ms = avgMsValue(stats)
+    val speedColor = when {
+        ms < 100 -> colors.success
+        ms < 500 -> colors.accent
+        else -> colors.danger
+    }
+    val barProgress by animateFloatAsState(
+        targetValue = stats.blockedRatio.coerceIn(0f, 1f),
+        label = "ratioBar",
+    )
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            StatCell(
+                label = stringResource(R.string.stat_queries),
+                accent = colors.accent,
+                modifier = Modifier.weight(1f),
+            ) {
+                CountUpText(
+                    value = stats.numDnsQueries,
+                    fontSize = statValueSize(stats.numDnsQueries.toString().length),
+                    fontWeight = FontWeight.Bold,
+                    color = colors.accent,
+                    grouped = true,
+                )
+            }
+            StatCell(
+                label = stringResource(R.string.stat_blocked),
+                accent = colors.danger,
+                modifier = Modifier.weight(1f),
+            ) {
+                CountUpText(
+                    value = stats.numBlockedFiltering,
+                    fontSize = statValueSize(stats.numBlockedFiltering.toString().length),
+                    fontWeight = FontWeight.Bold,
+                    color = colors.danger,
+                    grouped = true,
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            StatCell(
+                label = stringResource(R.string.stat_ratio),
+                accent = colors.danger,
+                modifier = Modifier.weight(1f),
+                slot = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(colors.danger.copy(alpha = 0.15f)),
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 16.dp),
-                        ) {
-                            Text(
-                                text = "${(stats.blockedRatio * 100).toInt()}%",
+                                .fillMaxWidth(barProgress)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(colors.danger.copy(alpha = 0.65f), colors.danger),
+                                    ),
+                                ),
+                        )
+                    }
+                },
+            ) {
+                // 大数字 + 小单位混排：同一行文本，基线天然对齐
+                M3Text(
+                    text = buildAnnotatedString {
+                        withStyle(
+                            SpanStyle(
                                 fontSize = 26.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = ZeroTheme.colors.content,
-                                maxLines = 1,
-                            )
-                            Spacer(Modifier.height(5.dp))
-                            Text(
-                                text = stringResource(R.string.stat_ratio),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = ZeroTheme.colors.contentMuted,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    Card(modifier = Modifier.weight(1f)) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 16.dp),
-                        ) {
-                            Text(
-                                text = avgMsText(stats),
-                                fontSize = 26.sp,
+                                color = colors.danger,
+                            ),
+                        ) { append("${(stats.blockedRatio * 100).toInt()}") }
+                        withStyle(
+                            SpanStyle(
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = ZeroTheme.colors.content,
-                                maxLines = 1,
-                            )
-                            Spacer(Modifier.height(5.dp))
-                            Text(
-                                text = stringResource(R.string.stat_avg),
-                                fontSize = 13.sp,
+                                color = colors.danger,
+                            ),
+                        ) { append("%") }
+                    },
+                    maxLines = 1,
+                )
+            }
+            StatCell(
+                label = stringResource(R.string.stat_avg),
+                accent = speedColor,
+                modifier = Modifier.weight(1f),
+                slot = {
+                    Text(
+                        text = when {
+                            ms < 100 -> "流畅"
+                            ms < 500 -> "正常"
+                            else -> "偏慢"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = speedColor,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(speedColor.copy(alpha = 0.12f))
+                            .padding(horizontal = 9.dp, vertical = 2.dp),
+                    )
+                },
+            ) {
+                M3Text(
+                    text = buildAnnotatedString {
+                        withStyle(
+                            SpanStyle(
+                                fontSize = statValueSize(msText(ms).length),
+                                fontWeight = FontWeight.Bold,
+                                color = speedColor,
+                            ),
+                        ) { append(msText(ms)) }
+                        withStyle(
+                            SpanStyle(
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = ZeroTheme.colors.contentMuted,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
+                            ),
+                        ) { append(" ms") }
+                    },
+                    maxLines = 1,
+                )
             }
         }
     }
