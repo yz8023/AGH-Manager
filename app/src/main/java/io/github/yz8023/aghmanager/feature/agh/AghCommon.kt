@@ -1,22 +1,26 @@
 package io.github.yz8023.aghmanager.feature.agh
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -61,7 +65,7 @@ fun connLabel(conn: Conn): String = stringResource(
     },
 )
 
-/** 未连通时的提示卡，带一个重试按钮。 */
+/** 未连通时的提示卡：左侧危险色状态条 + 图标标题 + 可读的多行诊断 + 重试。 */
 @Composable
 fun ConnBanner(
     conn: Conn,
@@ -69,40 +73,53 @@ fun ConnBanner(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val danger = ZeroTheme.colors.danger
     Card(modifier = modifier.then(AghCardModifier)) {
-        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    painter = androidx.compose.ui.res.painterResource(R.drawable.ic_alert_circle),
-                    contentDescription = null,
-                    tint = ZeroTheme.colors.danger,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.width(10.dp))
+        Row(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
+            // 状态色条：一眼看出这张卡是「出问题了」，比一排灰字醒目得多
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(50))
+                    .background(danger.copy(alpha = 0.85f)),
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        painter = androidx.compose.ui.res.painterResource(R.drawable.ic_alert_circle),
+                        contentDescription = null,
+                        tint = danger,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = stringResource(R.string.conn_failed_title),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ZeroTheme.colors.content,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    text = stringResource(R.string.conn_failed_title),
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ZeroTheme.colors.content,
+                    text = message.ifBlank { connLabel(conn) },
+                    fontSize = 14.sp,
+                    lineHeight = 21.sp,
+                    color = ZeroTheme.colors.contentMuted,
+                )
+                Spacer(Modifier.height(16.dp))
+                com.zeroui.kit.components.TextButton(
+                    text = stringResource(R.string.action_retry),
+                    onClick = onRetry,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = message.ifBlank { connLabel(conn) },
-                fontSize = 14.sp,
-                color = ZeroTheme.colors.contentMuted,
-            )
-            Spacer(Modifier.height(16.dp))
-            com.zeroui.kit.components.TextButton(
-                text = stringResource(R.string.action_retry),
-                onClick = onRetry,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }
 
-/** 一个统计格子。 */
+/** 一个统计格子：数字重、标签轻 —— 层级差拉大才像「仪表盘」而不是两行灰字。 */
 @Composable
 fun StatTile(label: String, value: String, modifier: Modifier = Modifier) {
     Card(modifier = modifier) {
@@ -113,15 +130,16 @@ fun StatTile(label: String, value: String, modifier: Modifier = Modifier) {
         ) {
             Text(
                 text = value,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
                 color = ZeroTheme.colors.content,
                 maxLines = 1,
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(5.dp))
             Text(
                 text = label,
                 fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
                 color = ZeroTheme.colors.contentMuted,
                 maxLines = 1,
             )
@@ -211,6 +229,7 @@ fun KeyValueRow(label: String, value: String) {
             Text(
                 text = value,
                 fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = ZeroTheme.colors.content,
                 maxLines = 1,
             )

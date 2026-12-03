@@ -256,10 +256,12 @@ private fun QueryLogCard(
     Card(modifier = modifier) {
         Row(modifier = Modifier.fillMaxWidth()) {
             // 左侧一条状态色条，扫一眼就能分出拦截 / 放行
+            // （之前只有尺寸没有颜色，色条不可见 —— 补上 background 才生效）
             Spacer(
                 modifier = Modifier
                     .width(4.dp)
-                    .height(if (entry.rule.isBlank()) 66.dp else 84.dp),
+                    .height(if (entry.rule.isBlank()) 66.dp else 84.dp)
+                    .background(accent.copy(alpha = 0.9f), RoundedCornerShape(50)),
             )
             Column(
                 modifier = Modifier
@@ -432,7 +434,8 @@ private fun QueryLogDetailSheet(
             Spacer(Modifier.height(6.dp))
             Text(
                 text = stringResource(R.string.logs_action_hint),
-                fontSize = 11.sp,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
                 color = ZeroTheme.colors.contentMuted,
             )
         }

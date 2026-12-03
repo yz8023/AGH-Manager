@@ -47,15 +47,26 @@ object Shell {
             } catch (_: Exception) {
             }
         }
+        // stderr 必须单独排空：只读 stdout 时，命令往 stderr 写满管道就会阻塞，
+        // 表现为 su() 一直等到超时、端口读不出来、进不去 App。
+        val errDrain = Thread {
+            try {
+                p.errorStream.bufferedReader(Charsets.UTF_8).useLines { }
+            } catch (_: Exception) {
+            }
+        }
         reader.start()
+        errDrain.start()
         val done = p.waitFor(timeoutSec.toLong(), TimeUnit.SECONDS)
         if (!done) {
             // 只有「卡住的命令」才会走到这里；后台任务请用 detached()，别用 su()
             p.destroyForcibly()
             reader.join(1_000)
+            errDrain.join(1_000)
             throw IOException("命令超时（${timeoutSec}s）")
         }
         reader.join(2_000)
+        errDrain.join(1_000)
         if (p.exitValue() != 0) throw IOException("exit ${p.exitValue()}")
         return out.toString().trim()
     }
@@ -232,8 +243,9 @@ object Shell {
      * 不加的话 su() 会当成整条命令失败抛异常，于是「有 root」被误判成「没 root」。
      */
     fun probeAll(): EnvProbe {
+        // 首次 root 授权要等用户点允许，12 秒不够；给 25 秒。
         val out = try {
-            su(PROBE_CMD, 12)
+            su(PROBE_CMD, 25)
         } catch (_: Exception) {
             // su 本身就跑不起来（没 root / 授权被拒），root 一定是 false
             return EnvProbe(root = false)

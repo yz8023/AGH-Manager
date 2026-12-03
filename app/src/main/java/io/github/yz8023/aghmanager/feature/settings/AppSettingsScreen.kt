@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -37,6 +38,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -219,12 +221,47 @@ fun GlassIntensityPage(pad: PaddingValues) {
                 .height(260.dp)
                 .clip(RoundedCornerShape(28.dp)),
         ) {
-            Image(
-                painter = painterResource(R.drawable.glass_preview),
-                contentDescription = null,
-                modifier = Modifier.matchParentSize().liquidSource(previewBackdrop),
-                contentScale = ContentScale.Crop,
-            )
+            // 原来这里是一张 42KB 的 glass_preview.webp；改成现场绘制的渐变场景，
+            // 视觉效果等价（玻璃只需要底色和形状来折射），APK 直接省下 42KB。
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .liquidSource(previewBackdrop)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                Color(0xFF4E7DF0),
+                                Color(0xFF8A5BEF),
+                                Color(0xFFE85B8A),
+                            ),
+                        ),
+                    ),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 26.dp, top = 20.dp)
+                        .size(76.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFFFD66B).copy(alpha = 0.92f)),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 24.dp, top = 52.dp)
+                        .size(110.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF63E6C3).copy(alpha = 0.55f)),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 64.dp)
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.35f)),
+                )
+            }
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

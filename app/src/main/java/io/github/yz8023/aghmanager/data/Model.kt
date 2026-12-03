@@ -15,16 +15,28 @@ data class StatusInfo(
     val language: String = "",
 ) {
     companion object {
-        fun parse(o: JSONObject) = StatusInfo(
-            version = o.s("version"),
-            running = o.b("running", true),
-            dnsAddress = o.s("dns_address"),
-            dnsPort = o.i("dns_port"),
-            httpPort = o.i("http_port"),
-            protectionEnabled = o.b("protection_enabled"),
-            dhcpAvailable = o.b("dhcp_available"),
-            language = o.s("language"),
-        )
+        fun parse(o: JSONObject): StatusInfo {
+            // 实机核对（AGH v0.107.57）：字段是 dns_addresses 数组，不是 dns_address。
+            // 旧代码只读 dns_address，首页监听地址永远是空的。两个都读，数组优先。
+            val addrs = o.optJSONArray("dns_addresses")
+            val firstAddr = (0 until (addrs?.length() ?: 0))
+                .mapNotNull { addrs?.optString(it)?.takeIf { s -> s.isNotBlank() } }
+                .firstOrNull()
+            val dnsAddr = firstAddr ?: o.s("dns_address")
+            // dns_addresses[0] 形如 "127.0.0.1:15353"，拆出 host 供首页展示
+            val host = dnsAddr.substringBeforeLast(":").takeIf { it.isNotBlank() } ?: dnsAddr
+            return StatusInfo(
+                version = o.s("version"),
+                running = o.b("running", true),
+                dnsAddress = host,
+                dnsPort = o.i("dns_port").takeIf { it > 0 }
+                    ?: dnsAddr.substringAfterLast(":", "").toIntOrNull() ?: 0,
+                httpPort = o.i("http_port"),
+                protectionEnabled = o.b("protection_enabled"),
+                dhcpAvailable = o.b("dhcp_available"),
+                language = o.s("language"),
+            )
+        }
     }
 }
 
@@ -56,6 +68,20 @@ data class StatsInfo(
             val a = o.optJSONArray(key) ?: return emptyList()
             return (0 until a.length()).mapNotNull { i ->
                 val e = a.optJSONObject(i) ?: return@mapNotNull null
+                // 实机格式（v0.107.57）：单键映射 {"example.com": 3}，不是
+                // {"domain": "...", "count": 3}。旧代码只认后者，排行永远是空的。
+                // 两种都认：先试单键映射，再试具名字段。
+                val names = e.names()
+                if (names != null && names.length() == 1) {
+                    val k = names.optString(0)
+                    val v = e.opt(k)
+                    val num = when (v) {
+                        is Number -> v.toLong()
+                        is String -> v.toLongOrNull()
+                        else -> null
+                    }
+                    if (k.isNotBlank() && num != null) return@mapNotNull k to num
+                }
                 val name = e.s("domain").ifBlank { e.s("client") }
                     .ifBlank { e.s("upstream") }.ifBlank { e.s("ip") }
                 if (name.isBlank()) null else name to e.l("count", e.l("responses", e.l("time")))
@@ -121,11 +147,15 @@ data class QueryLogEntry(
                     ?.joinToString("\n") { a -> a.s("value") }
                     .orEmpty(),
                 upstream = o.s("upstream"),
-                elapsed = o.s("elapsed"),
-                rule = (0 until (rules?.length() ?: 0))
-                    .mapNotNull { rules?.optJSONObject(it)?.s("text") }
-                    .filter { it.isNotBlank() }
-                    .joinToString(" | "),
+                // 实机字段是 elapsedMs（字符串毫秒），不是 elapsed；rule 是字符串，
+                // rules 数组只是补充。两个都读。
+                elapsed = o.s("elapsedMs").ifBlank { o.s("elapsed") },
+                rule = o.s("rule").ifBlank {
+                    (0 until (rules?.length() ?: 0))
+                        .mapNotNull { rules?.optJSONObject(it)?.s("text") }
+                        .filter { it.isNotBlank() }
+                        .joinToString(" | ")
+                },
             )
         }
     }
@@ -142,12 +172,16 @@ data class FilterItem(
     val lastUpdated: String = "",
 ) {
     companion object {
-        fun parse(o: JSONObject) = FilterItem(
+        /**
+         * @param asWhitelist 数组本身是 whitelist_filters 时强制置 true ——
+         * 实机这个数组里的条目没有 "whitelist" 字段，只靠字段读会全部落到黑名单组。
+         */
+        fun parse(o: JSONObject, asWhitelist: Boolean = false) = FilterItem(
             id = o.l("id"),
             url = o.s("url"),
             name = o.s("name"),
             enabled = o.b("enabled"),
-            whitelist = o.b("whitelist"),
+            whitelist = asWhitelist || o.b("whitelist"),
             rulesCount = o.i("rules_count"),
             lastUpdated = o.s("last_updated"),
         )
@@ -210,35 +244,64 @@ data class DnsInfo(
     val resolveClients: Boolean = true,
     val usePrivatePtrResolvers: Boolean = false,
     val localPtrUpstreams: List<String> = emptyList(),
+    // 下面这些是实机 dns_info 里有、旧代码没存的字段。保存时原样回写，
+    // 避免「全量覆盖」型接口把它们清成零值（限速子网长度、上游超时等）。
+    val fallbackDns: List<String> = emptyList(),
+    val upstreamDnsFile: String = "",
+    val upstreamTimeout: Int = 0,
+    val ratelimitSubnetLenIpv4: Int = 0,
+    val ratelimitSubnetLenIpv6: Int = 0,
+    val ratelimitWhitelist: List<String> = emptyList(),
+    val ednsCsUseCustom: Boolean = false,
+    val ednsCsCustomIp: String = "",
 ) {
     companion object {
-        fun parse(o: JSONObject) = DnsInfo(
-            upstreamDns = o.strList("upstream_dns"),
-            bootstrapDns = o.strList("bootstrap_dns"),
-            protectionEnabled = o.b("protection_enabled", true),
-            rateLimit = o.i("rate_limit"),
-            blockingMode = o.s("blocking_mode"),
-            blockingIpv4 = o.s("blocking_ipv4"),
-            blockingIpv6 = o.s("blocking_ipv6"),
-            blockedResponseTtl = o.i("blocked_response_ttl"),
-            ednsCsEnabled = o.b("edns_cs_enabled"),
-            dnssecEnabled = o.b("dnssec_enabled"),
-            disableIpv6 = o.b("disable_ipv6"),
-            upstreamMode = o.s("upstream_mode"),
-            cacheSize = o.l("cache_size"),
-            cacheTtlMin = o.i("cache_ttl_min"),
-            cacheTtlMax = o.i("cache_ttl_max"),
-            cacheOptimistic = o.b("cache_optimistic"),
-            resolveClients = o.b("resolve_clients", true),
-            usePrivatePtrResolvers = o.b("use_private_ptr_resolvers"),
-            localPtrUpstreams = o.strList("local_ptr_upstreams"),
-        )
+        fun parse(o: JSONObject): DnsInfo {
+            // 实机字段是 ratelimit（无下划线），不是 rate_limit。旧代码读 rate_limit
+            // 永远是 0，保存时又把 rate_limit 发回去，AGH 直接忽略 —— 改了也不生效。
+            val rate = if (o.has("ratelimit")) o.i("ratelimit") else o.i("rate_limit")
+            // 实机 upstream_mode：load_balance 在 API 里是空字符串 ""，
+            // 归一化成 load_balance，设置页才能选中对应选项。
+            val modeRaw = o.s("upstream_mode")
+            val mode = if (modeRaw.isBlank()) "load_balance" else modeRaw
+            return DnsInfo(
+                upstreamDns = o.strList("upstream_dns"),
+                bootstrapDns = o.strList("bootstrap_dns"),
+                protectionEnabled = o.b("protection_enabled", true),
+                rateLimit = rate,
+                blockingMode = o.s("blocking_mode"),
+                blockingIpv4 = o.s("blocking_ipv4"),
+                blockingIpv6 = o.s("blocking_ipv6"),
+                blockedResponseTtl = o.i("blocked_response_ttl"),
+                ednsCsEnabled = o.b("edns_cs_enabled"),
+                dnssecEnabled = o.b("dnssec_enabled"),
+                disableIpv6 = o.b("disable_ipv6"),
+                upstreamMode = mode,
+                cacheSize = o.l("cache_size"),
+                cacheTtlMin = o.i("cache_ttl_min"),
+                cacheTtlMax = o.i("cache_ttl_max"),
+                cacheOptimistic = o.b("cache_optimistic"),
+                resolveClients = o.b("resolve_clients", true),
+                usePrivatePtrResolvers = o.b("use_private_ptr_resolvers"),
+                localPtrUpstreams = o.strList("local_ptr_upstreams"),
+                fallbackDns = o.strList("fallback_dns"),
+                upstreamDnsFile = o.s("upstream_dns_file"),
+                upstreamTimeout = o.i("upstream_timeout"),
+                ratelimitSubnetLenIpv4 = o.i("ratelimit_subnet_len_ipv4"),
+                ratelimitSubnetLenIpv6 = o.i("ratelimit_subnet_len_ipv6"),
+                ratelimitWhitelist = o.strList("ratelimit_whitelist"),
+                ednsCsUseCustom = o.b("edns_cs_use_custom"),
+                ednsCsCustomIp = o.s("edns_cs_custom_ip"),
+            )
+        }
 
-        /** 提交给 POST /control/dns_config 的完整对象（这个接口是全量覆盖）。 */
+        /** 提交给 POST /control/dns_config 的完整对象。 */
         fun bodyOf(info: DnsInfo) = JSONObject().apply {
             put("upstream_dns", JSONArray(info.upstreamDns))
             put("bootstrap_dns", JSONArray(info.bootstrapDns))
             put("protection_enabled", info.protectionEnabled)
+            // 正确键名是 ratelimit；同时带上 rate_limit 兼容魔改版（多余字段会被忽略）
+            put("ratelimit", info.rateLimit)
             put("rate_limit", info.rateLimit)
             put("blocking_mode", info.blockingMode)
             put("blocking_ipv4", info.blockingIpv4)
@@ -255,6 +318,14 @@ data class DnsInfo(
             put("resolve_clients", info.resolveClients)
             put("use_private_ptr_resolvers", info.usePrivatePtrResolvers)
             put("local_ptr_upstreams", JSONArray(info.localPtrUpstreams))
+            put("fallback_dns", JSONArray(info.fallbackDns))
+            put("upstream_dns_file", info.upstreamDnsFile)
+            put("upstream_timeout", info.upstreamTimeout)
+            put("ratelimit_subnet_len_ipv4", info.ratelimitSubnetLenIpv4)
+            put("ratelimit_subnet_len_ipv6", info.ratelimitSubnetLenIpv6)
+            put("ratelimit_whitelist", JSONArray(info.ratelimitWhitelist))
+            put("edns_cs_use_custom", info.ednsCsUseCustom)
+            put("edns_cs_custom_ip", info.ednsCsCustomIp)
         }
     }
 }
@@ -263,13 +334,14 @@ data class DnsInfo(
 data class LogConfig(
     val enabled: Boolean = true,
     val anonymizeClientIp: Boolean = false,
-    val intervalDays: Int = 0,
+    /** 实机 interval 是毫秒数（Long，如 90 天 = 7776000000），不是天数。原样存、原样回写。 */
+    val intervalRaw: Long = 0L,
 ) {
     companion object {
         fun parse(o: JSONObject) = LogConfig(
             enabled = o.b("enabled", true),
             anonymizeClientIp = o.b("anonymize_client_ip"),
-            intervalDays = o.i("interval"),
+            intervalRaw = o.l("interval"),
         )
     }
 }

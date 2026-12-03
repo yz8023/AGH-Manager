@@ -12,8 +12,15 @@ android {
         applicationId = "io.github.yz8023.aghmanager"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 10
-        versionName = "2.6.0"
+        versionCode = 11
+        versionName = "2.7.0"
+
+        // 只出 arm64：root 场景下 2026 年的真机几乎全是 arm64，
+        // 四套 ABI 的 libandroidx.graphics.path.so（37KB）只留这一套（10KB）。
+        // 如果要在 armv7 老机器 / x86 模拟器上跑，把它们加回列表即可。
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
 
         // 只要中文。material3 / miuix 自带七八十种语言的字符串，
         // resources.arsc 里绝大部分条目我们一个都用不到 ——

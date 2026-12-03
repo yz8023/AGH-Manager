@@ -331,6 +331,16 @@ fun DnsSettingsPage(vm: AghVm, pad: PaddingValues) {
                             resolveClients = resolveClients,
                             usePrivatePtrResolvers = info.usePrivatePtrResolvers,
                             localPtrUpstreams = info.localPtrUpstreams,
+                            // 页面上没编辑的字段必须原样带回：dns_config 是全量覆盖，
+                            // 漏传一个字段就会被 AGH 清成零值（上游超时、限速子网等）。
+                            fallbackDns = info.fallbackDns,
+                            upstreamDnsFile = info.upstreamDnsFile,
+                            upstreamTimeout = info.upstreamTimeout,
+                            ratelimitSubnetLenIpv4 = info.ratelimitSubnetLenIpv4,
+                            ratelimitSubnetLenIpv6 = info.ratelimitSubnetLenIpv6,
+                            ratelimitWhitelist = info.ratelimitWhitelist,
+                            ednsCsUseCustom = info.ednsCsUseCustom,
+                            ednsCsCustomIp = info.ednsCsCustomIp,
                         ),
                     )
                 },

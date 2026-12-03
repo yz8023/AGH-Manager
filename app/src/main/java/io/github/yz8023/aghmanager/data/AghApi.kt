@@ -67,6 +67,16 @@ object AghApi {
 
     fun postText(path: String, body: String): String = call(path, "POST", body)
 
+    /**
+     * PUT 请求。实机核对：/control/querylog/config/update、
+     * /control/blocked_services/update、/control/rewrite/update 只接受 PUT，
+     * 用 POST 会直接 405「only method PUT is allowed」。
+     */
+    fun put(path: String, body: JSONObject = JSONObject()): String =
+        call(path, "PUT", body.toString())
+
+    fun putText(path: String, body: String): String = call(path, "PUT", body)
+
     fun obj(path: String): JSONObject = JSONObject(get(path))
 
     fun arr(path: String): JSONArray = JSONArray(get(path))
@@ -78,7 +88,15 @@ object AghApi {
      * 先用上次的端口打一枪，命中就完全不用拉起 root shell。
      * 端口不对时本机是 ECONNREFUSED，几乎立刻返回，不会拖慢启动。
      */
-    fun tryStatus(port: Int, timeoutMs: Int = 1_200): String? = try {
+    fun tryStatus(port: Int, timeoutMs: Int = 1_200): String? =
+        probeStatus(port, timeoutMs).second
+
+    /**
+     * 探测结果：(HTTP 状态码, 响应体)。状态码 0 表示连不上（端口不对 / AGH 没跑）。
+     * 401/403 表示「AGH 在，但账号密码不对」—— 必须和「端口不对」区分开，
+     * 否则用户会反复点重试，永远进不去。
+     */
+    fun probeStatus(port: Int, timeoutMs: Int = 1_200): Pair<Int, String?> = try {
         val conn = (URL("http://$host:$port/control/status").openConnection() as HttpURLConnection).apply {
             connectTimeout = timeoutMs
             readTimeout = timeoutMs * 3
@@ -87,12 +105,12 @@ object AghApi {
             setRequestProperty("Accept", "application/json")
         }
         val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else null
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
         conn.disconnect()
-        if (code in 200..299) text else null
+        code to if (code in 200..299) text else null
     } catch (_: Exception) {
-        null
+        0 to null
     }
 }
 

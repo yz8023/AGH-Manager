@@ -538,4 +538,6 @@ aa:bb:cc:dd:ee:ff</string>
     <string name="web_loading_title">正在连接 AdGuardHome</string>
     <string name="web_loading">正在连接…</string>
     <string name="web_back_native">返回原生界面</string>
+    <string name="web_load_failed">页面加载失败</string>
+    <string name="web_reload">重新加载</string>
 </resources>

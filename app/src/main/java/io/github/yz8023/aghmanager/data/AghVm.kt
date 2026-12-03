@@ -292,83 +292,155 @@ class AghVm : ViewModel() {
      *  **慢路径** —— 快路径没命中（AGH 重启过 / 首次安装 / 端口真变了）才用 root 探测，
      *  而且只用 **一个** su 把 root / 模块 / 三个端口 / 进程状态全取回来。
      */
-    fun detect() {
-        viewModelScope.launch {
-            _busy.value = true
-            _conn.value = Conn.DETECTING
-            _message.value = "正在连接…"
+    /** 单飞守卫：detect() 可能被启动、网页版入口、下拉刷新、重试同时触发，
+     *  并发跑会互相覆盖端口和 webUrl，表现为「时好时坏、进不去」。 */
+    private val _detecting = java.util.concurrent.atomic.AtomicBoolean(false)
 
-            val cached = Prefs.portOverride.takeIf { it > 0 } ?: Prefs.lastPort
-            if (cached > 0) {
-                val status = withContext(Dispatchers.IO) { fastTry(cached) }
-                if (status != null) {
-                    AghApi.port = cached
-                    _status.value = status
-                    _dnsPort.value = Prefs.lastDnsPort
-                    _hijackPort.value = Prefs.lastHijackPort
+    fun detect() {
+        if (!_detecting.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                _busy.value = true
+                _conn.value = Conn.DETECTING
+                _message.value = "正在连接…"
+
+                // 候选端口：手动覆盖优先，其次上次记住的。两个都试，别只试一个。
+                val candidates = listOfNotNull(
+                    Prefs.portOverride.takeIf { it > 0 },
+                    Prefs.lastPort.takeIf { it > 0 },
+                ).distinct()
+                var sawAuthFail = false
+                var authFailPort = 0
+                for (cached in candidates) {
+                    val hit = withContext(Dispatchers.IO) { fastTry(cached) }
+                    when {
+                        hit.status != null -> {
+                            AghApi.port = cached
+                            if (Prefs.portOverride <= 0) Prefs.lastPort = cached
+                            _status.value = hit.status
+                            _dnsPort.value = Prefs.lastDnsPort
+                            _hijackPort.value = Prefs.lastHijackPort
+                            _busy.value = false
+                            _conn.value = Conn.OK
+                            _webUrl.value = "http://127.0.0.1:$cached/"
+                            _message.value = "已连接 127.0.0.1:$cached"
+                            loadAll()
+                            // 首屏已经出来了，再悄悄补一次 root 探测，
+                            // 把 DNS 端口 / 劫持端口 / 进程状态刷新成真值。
+                            verifyInBackground()
+                            return@launch
+                        }
+                        hit.authFailed -> {
+                            // 这个端口上有服务应答但凭据不对；先记住，
+                            // 还有候选端口就继续试，全试完再报凭据错误。
+                            sawAuthFail = true
+                            authFailPort = cached
+                        }
+                    }
+                }
+
+                if (sawAuthFail && candidates.size == 1) {
+                    // 只有一个候选且 401/403：AGH 在，密码错 —— 别让他反复重试。
                     _busy.value = false
-                    _conn.value = Conn.OK
-                    _webUrl.value = "http://127.0.0.1:$cached/"
-                    _message.value = "已连接 127.0.0.1:$cached"
-                    loadAll()
-                    // 首屏已经出来了，再悄悄补一次 root 探测，
-                    // 把 DNS 端口 / 劫持端口 / 进程状态刷新成真值。
-                    verifyInBackground()
+                    _conn.value = Conn.ERR
+                    _message.value =
+                        "AGH 在 127.0.0.1:$authFailPort 上，但账号密码不对（HTTP 401/403）。\n" +
+                            "请到「管理 → 接口凭据」改成 AGH 网页端的账号密码，再点重试。"
                     return@launch
                 }
-            }
 
-            val result: Pair<Conn, String> = withContext(Dispatchers.IO) { slowDetect() }
-            _busy.value = false
-            _conn.value = result.first
-            _message.value = result.second
-            if (result.first == Conn.OK) loadAll()
+                val result: Pair<Conn, String> = withContext(Dispatchers.IO) { slowDetect() }
+                _busy.value = false
+                _conn.value = result.first
+                _message.value = result.second
+                if (result.first == Conn.OK) loadAll()
+            } finally {
+                _detecting.set(false)
+            }
         }
     }
 
-    /** 快路径：拿候选端口直接打一枪 /control/status，命中返回状态，没命中返回 null。 */
-    private fun fastTry(port: Int): StatusInfo? {
+    private data class FastHit(val status: StatusInfo?, val authFailed: Boolean = false)
+
+    /** 快路径：拿候选端口直接打一枪 /control/status。 */
+    private fun fastTry(port: Int): FastHit {
         AghApi.user = Prefs.user
         AghApi.pass = Prefs.pass
-        val body = AghApi.tryStatus(port, 1_200) ?: return null
+        val (code, body) = AghApi.probeStatus(port, 1_200)
+        if (code == 401 || code == 403) return FastHit(null, authFailed = true)
+        if (body == null) return FastHit(null)
         return try {
             val o = JSONObject(body)
-            // /control/status 一定有 version / dns_address，拿它当「确实是 AGH」的凭据，
+            // /control/status 一定有 version / dns_addresses，拿它当「确实是 AGH」的凭据，
             // 免得命中了别的应用导致后面全是空数据。
-            if (o.s("version").isBlank() && o.s("dns_address").isBlank()) null
-            else StatusInfo.parse(o)
+            val addrs = o.optJSONArray("dns_addresses")
+            val hasAddr = (addrs?.length() ?: 0) > 0 || o.s("dns_address").isNotBlank()
+            if (o.s("version").isBlank() && !hasAddr) FastHit(null)
+            else FastHit(StatusInfo.parse(o))
         } catch (_: Exception) {
-            null
+            FastHit(null)
         }
     }
 
     /** 慢路径：一次 su 拿全信息，再发一个 HTTP 确认接口通。 */
     private fun slowDetect(): Pair<Conn, String> = try {
         val probe = Shell.probeAll()
-        if (!probe.root) return Conn.NO_ROOT to "没有拿到 root 权限"
+        if (!probe.root) {
+            return Conn.NO_ROOT to
+                "没有拿到 root 权限。\n首次打开请在 root 授权弹窗里点「允许」，然后点重试。\n" +
+                "如果一直没弹窗，说明当前 root 方案（Magisk/KernelSU）没有给本 App 授权。"
+        }
         if (!probe.module) {
             return Conn.NO_MODULE to "找不到 /data/adb/modules/AdGuardHome，模块可能没装或没启用"
         }
-        val port = Prefs.portOverride.takeIf { it > 0 } ?: probe.webPort
-        if (port <= 0) {
+        _dnsPort.value = probe.dnsPort
+        _hijackPort.value = probe.hijackPort
+        _aghRunning.value = probe.running
+        if (probe.dnsPort > 0) Prefs.lastDnsPort = probe.dnsPort
+        if (probe.hijackPort > 0) Prefs.lastHijackPort = probe.hijackPort
+
+        // 候选顺序：手动覆盖 -> yaml 读到的端口。覆盖端口连不上时回退到 yaml 端口，
+        // 旧代码只用覆盖端口，填错一次就永久进不去。
+        val candidates = listOfNotNull(
+            Prefs.portOverride.takeIf { it > 0 },
+            probe.webPort.takeIf { it > 0 },
+        ).distinct()
+        if (candidates.isEmpty()) {
             // 把 yaml 的 http: 段原样带出来，一眼就能看出是文件不存在、
             // 缩进变了、还是 address 行的写法跟预期不一样。
             return Conn.NO_PORT to
                 "读不到 AGH 的网页端口（yaml 里 http: 段的 address）\n\n" +
                 Shell.yamlHttpSection()
         }
-        AghApi.port = port
-        AghApi.user = Prefs.user
-        AghApi.pass = Prefs.pass
-        _dnsPort.value = probe.dnsPort
-        _hijackPort.value = probe.hijackPort
-        _aghRunning.value = probe.running
-        Prefs.lastPort = port
-        Prefs.lastDnsPort = probe.dnsPort
-        Prefs.lastHijackPort = probe.hijackPort
-        _status.value = StatusInfo.parse(AghApi.obj("/control/status"))
-        _webUrl.value = "http://127.0.0.1:$port/"
-        Conn.OK to "已连接 127.0.0.1:$port"
+        var lastErr: Exception? = null
+        for (port in candidates) {
+            AghApi.port = port
+            AghApi.user = Prefs.user
+            AghApi.pass = Prefs.pass
+            try {
+                _status.value = StatusInfo.parse(AghApi.obj("/control/status"))
+                Prefs.lastPort = port
+                _webUrl.value = "http://127.0.0.1:$port/"
+                return Conn.OK to "已连接 127.0.0.1:$port"
+            } catch (e: Exception) {
+                lastErr = e
+                if (e is ApiException && (e.code == 401 || e.code == 403)) {
+                    return Conn.ERR to
+                        "AGH 在 127.0.0.1:$port 上，但账号密码不对（HTTP ${e.code}）。\n" +
+                            "请到「管理 → 接口凭据」改成 AGH 网页端的账号密码，再点重试。"
+                }
+                // 连接拒绝多半是 AGH 进程没起来，换下一个候选端口再试
+            }
+        }
+        if (!probe.running) {
+            Conn.ERR to
+                "读到了端口，但 AGH 进程没在跑（端口 ${candidates.first()} 上没人监听）。\n" +
+                    "请点「重启 AGH」，等它起来后再重试。\n" +
+                    "如果现在上不了网，先点「紧急恢复网络」把 53 端口劫持撤掉。"
+        } else {
+            Conn.ERR to ("连不上 AGH 接口：${lastErr?.message?.take(160) ?: "未知错误"}\n" +
+                "端口 ${candidates.first()}，请确认 AGH 已启动后重试。")
+        }
     } catch (e: Exception) {
         Conn.ERR to (e.message ?: "未知错误")
     }
@@ -628,10 +700,15 @@ class AghVm : ViewModel() {
     private fun reloadFiltersSync() {
         runCatching {
             val o = AghApi.obj("/control/filtering/status")
-            val array = o.optJSONArray("filters")
-            _filters.value = (0 until (array?.length() ?: 0)).mapNotNull { i ->
-                array?.optJSONObject(i)?.let { FilterItem.parse(it) }
+            val list = ArrayList<FilterItem>()
+            for (key in listOf("filters", "whitelist_filters")) {
+                val array = o.optJSONArray(key) ?: continue
+                val asWhite = key == "whitelist_filters"
+                for (i in 0 until array.length()) {
+                    array.optJSONObject(i)?.let { list.add(FilterItem.parse(it, asWhite)) }
+                }
             }
+            _filters.value = list
             _userRules.value = o.strList("user_rules")
         }
     }
@@ -644,10 +721,17 @@ class AghVm : ViewModel() {
     private suspend fun reloadFilters() {
         runCatching {
             val o = AghApi.obj("/control/filtering/status")
-            val array = o.optJSONArray("filters")
-            _filters.value = (0 until (array?.length() ?: 0)).mapNotNull { i ->
-                array?.optJSONObject(i)?.let { FilterItem.parse(it) }
+            val list = ArrayList<FilterItem>()
+            // 实机把黑名单订阅和白名单订阅放在两个独立数组里（filters / whitelist_filters），
+            // 旧代码只读 filters，白名单订阅在 App 里永远看不见。
+            for (key in listOf("filters", "whitelist_filters")) {
+                val array = o.optJSONArray(key) ?: continue
+                val asWhite = key == "whitelist_filters"
+                for (i in 0 until array.length()) {
+                    array.optJSONObject(i)?.let { list.add(FilterItem.parse(it, asWhite)) }
+                }
             }
+            _filters.value = list
             _userRules.value = o.strList("user_rules")
         }
     }
@@ -657,7 +741,9 @@ class AghVm : ViewModel() {
         val rules = text.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
         AghApi.postText(
             "/control/filtering/set_rules",
-            JSONObject().put("rules", rules.joinToString("\n")).toString(),
+            // 实机校验 rules 是字符串数组；直接传换行拼接的字符串会 400
+            // "body/rules: invalid type: string, expected a sequence"。
+            JSONObject().put("rules", JSONArray(rules)).toString(),
         )
         _userRules.value = rules
         "自定义规则已保存（${rules.size} 条）"
@@ -707,7 +793,8 @@ class AghVm : ViewModel() {
         }
         AghApi.postText(
             "/control/filtering/set_rules",
-            JSONObject().put("rules", next.joinToString("\n")).toString(),
+            // 同 saveUserRules：必须是字符串数组，不是拼接字符串
+            JSONObject().put("rules", JSONArray(next)).toString(),
         )
         _userRules.value = next
         when (action) {
@@ -894,13 +981,14 @@ class AghVm : ViewModel() {
     }
 
     fun setLogEnabled(on: Boolean) = act(if (on) "开启查询日志" else "关闭查询日志") {
-        AghApi.postText(
+        AghApi.put(
             "/control/querylog/config/update",
             JSONObject()
                 .put("enabled", on)
-                .put("interval", _logConfig.value.intervalDays)
-                .put("anonymize_client_ip", _logConfig.value.anonymizeClientIp)
-                .toString(),
+                // interval 是毫秒数（90 天 = 7776000000），旧代码按「天数」存，回写
+                // 会把 90 天变成 90 毫秒 → 日志秒清。原样透传读到的值。
+                .put("interval", _logConfig.value.intervalRaw)
+                .put("anonymize_client_ip", _logConfig.value.anonymizeClientIp),
         )
         _logConfig.value = _logConfig.value.copy(enabled = on)
         if (on) "查询日志已开启" else "查询日志已关闭（之后不再记录）"
@@ -921,19 +1009,24 @@ class AghVm : ViewModel() {
             withContext(Dispatchers.IO) {
                 val rows = runCatching {
                     val o = AghApi.obj("/control/tls/status")
+                    // 实机里 valid_cert / valid_chain / valid_key / valid_pair 都是布尔，
+                    // 旧代码按 "1"/"0" 字符串和天数整数去读，永远显示不出正确状态。
+                    val yesNo = { v: Boolean -> if (v) "是" else "否" }
                     listOf(
-                        "证书链" to o.s("certificate_chain"),
-                        "私钥" to o.s("private_key"),
+                        "已启用" to yesNo(o.b("enabled")),
+                        "强制 HTTPS" to yesNo(o.b("force_https")),
+                        "明文 DNS" to yesNo(o.b("serve_plain_dns")),
+                        "证书有效" to yesNo(o.b("valid_cert")),
+                        "证书链有效" to yesNo(o.b("valid_chain")),
+                        "私钥有效" to yesNo(o.b("valid_key")),
+                        "证书+私钥匹配" to yesNo(o.b("valid_pair")),
                         "端口 HTTPS" to o.i("port_https").toString(),
                         "端口 DoT" to o.i("port_dns_over_tls").toString(),
                         "端口 DoQ" to o.i("port_dns_over_quic").toString(),
-                        "强制 HTTPS" to if (o.b("force_https")) "是" else "否",
-                        "启用 DoH" to if (o.b("enabled")) "是" else "否",
-                        "有效期" to o.s("valid_cert").let {
-                            when (it) { "1" -> "证书有效"; "0" -> "证书无效"; else -> it }
-                        },
-                        "剩余天数" to o.i("valid_chain").let { if (it > 0) "$it 天" else "-" },
-                    ).filter { it.second.isNotBlank() && it.second != "0" } +
+                        "域名" to o.s("server_name"),
+                        "证书" to o.s("certificate_chain").let { if (it.isBlank()) "-" else "已配置 ${it.length} 字符" },
+                        "私钥" to o.s("private_key").let { if (it.isBlank()) "-" else "已配置" },
+                    ).filter { it.second.isNotBlank() && it.second != "-" } +
                         listOf("原始字段" to o.toString().take(300))
                 }.getOrDefault(listOf("" to "读不到 /control/tls/status"))
                 _tlsSummary.value = rows

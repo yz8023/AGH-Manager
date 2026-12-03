@@ -261,8 +261,8 @@ private fun HeroStatusCard(
                             text = stringResource(
                                 if (ok) R.string.home_running else R.string.home_not_running,
                             ),
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
                             color = tint,
                         )
                         Spacer(Modifier.height(4.dp))
@@ -332,7 +332,7 @@ private fun StatsChartCard(stats: StatsInfo, modifier: Modifier = Modifier) {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = stringResource(R.string.home_chart_trend_sub),
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         color = ZeroTheme.colors.contentMuted,
                     )
                     Spacer(Modifier.height(10.dp))
@@ -372,14 +372,15 @@ private fun StatsGrid(stats: StatsInfo, modifier: Modifier = Modifier) {
                         ) {
                             CountUpText(
                                 value = value,
-                                fontSize = 24.sp,
+                                fontSize = 26.sp,
                                 compact = true,
                                 color = ZeroTheme.colors.content,
                             )
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(5.dp))
                             Text(
                                 text = label,
                                 fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
                                 color = ZeroTheme.colors.contentMuted,
                                 maxLines = 1,
                             )
@@ -397,15 +398,16 @@ private fun StatsGrid(stats: StatsInfo, modifier: Modifier = Modifier) {
                         ) {
                             Text(
                                 text = "${(stats.blockedRatio * 100).toInt()}%",
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
                                 color = ZeroTheme.colors.content,
                                 maxLines = 1,
                             )
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(5.dp))
                             Text(
                                 text = stringResource(R.string.stat_ratio),
                                 fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
                                 color = ZeroTheme.colors.contentMuted,
                                 maxLines = 1,
                             )
@@ -419,15 +421,16 @@ private fun StatsGrid(stats: StatsInfo, modifier: Modifier = Modifier) {
                         ) {
                             Text(
                                 text = "${"%.2f".format(stats.avgProcessingTime)} ${stats.timeUnits}",
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
                                 color = ZeroTheme.colors.content,
                                 maxLines = 1,
                             )
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(5.dp))
                             Text(
                                 text = stringResource(R.string.stat_avg),
                                 fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
                                 color = ZeroTheme.colors.contentMuted,
                                 maxLines = 1,
                             )
